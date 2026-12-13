@@ -6,7 +6,7 @@ import { FiMail, FiLock, FiEye, FiEyeOff, FiCalendar, FiCheckCircle, FiArrowLeft
 import ThemeToggle from "../../components/common/ThemeToggle.jsx";
 import PageTransition from "../../components/common/PageTransition.jsx";
 import OTPInput from "../../components/common/OTPInput.jsx";
-import TestUsersModal from "../../components/auth/TestUsersModal.jsx";
+import TestUsersModal, { DEMO_ACCOUNTS, DEMO_ACCOUNTS_ENABLED } from "../../components/auth/TestUsersModal.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { authService } from "../../api/services.js";
 
@@ -487,8 +487,8 @@ export default function Login() {
             </Link>
           </div>
 
-          {/* Secondary Test Users Section (development only) */}
-          {import.meta.env.DEV && (
+          {/* Demo Accounts Section (1-click per role for project showcase; disable via VITE_ENABLE_DEMO_ACCOUNTS=false) */}
+          {DEMO_ACCOUNTS_ENABLED && (
             <div
               style={{
                 marginTop: 20,
@@ -497,6 +497,45 @@ export default function Login() {
                 textAlign: "center",
               }}
             >
+              <p style={{ margin: "0 0 10px", fontSize: 12, fontWeight: 600, color: "var(--text-secondary)", letterSpacing: "0.02em" }}>
+                Quick Demo Login (1 Account Per Role)
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                {DEMO_ACCOUNTS.map((acc) => (
+                  <button
+                    key={acc.role}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleLoginNow(acc)}
+                    style={{
+                      background: acc.gradient,
+                      border: `1px solid ${acc.color}45`,
+                      color: "var(--text-primary)",
+                      borderRadius: 10,
+                      padding: "9px 10px",
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      cursor: submitting ? "not-allowed" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      transition: "all 0.2s ease",
+                      opacity: submitting ? 0.65 : 1,
+                    }}
+                  >
+                    <span>{acc.icon}</span>
+                    <span>{acc.label}</span>
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setIsTestModalOpen(true)}
@@ -505,8 +544,8 @@ export default function Login() {
                   border: "1px solid rgba(139, 92, 246, 0.3)",
                   color: "var(--text-primary)",
                   borderRadius: 12,
-                  padding: "8px 18px",
-                  fontSize: 13,
+                  padding: "7px 16px",
+                  fontSize: 12.5,
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -524,17 +563,14 @@ export default function Login() {
                 }}
               >
                 <span>🧪</span>
-                <span>Test Users</span>
+                <span>View Demo Credentials</span>
               </button>
-              <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
-                Quick access to demo accounts
-              </p>
             </div>
           )}
         </motion.div>
 
-        {/* Interactive Glassmorphism Test Users Modal (development only) */}
-        {import.meta.env.DEV && (
+        {/* Interactive Glassmorphism Test Users Modal */}
+        {DEMO_ACCOUNTS_ENABLED && (
           <TestUsersModal
             isOpen={isTestModalOpen}
             onClose={() => setIsTestModalOpen(false)}

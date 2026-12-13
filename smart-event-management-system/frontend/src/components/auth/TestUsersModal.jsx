@@ -1,10 +1,10 @@
 import { useState, useEffect } from "react";
 import { FiX, FiEye, FiEyeOff, FiLogIn, FiCheck, FiArrowRight } from "react-icons/fi";
 
-const IS_DEV_MODE = import.meta.env.DEV;
+// Enabled by default for college project demonstration unless explicitly disabled via VITE_ENABLE_DEMO_ACCOUNTS=false.
+export const DEMO_ACCOUNTS_ENABLED = import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS !== "false";
 
-// Only expose local demo credentials in development builds, never in production bundles.
-const DEMO_ACCOUNTS = IS_DEV_MODE
+export const DEMO_ACCOUNTS = DEMO_ACCOUNTS_ENABLED
   ? [
       {
         role: "student",
@@ -12,7 +12,7 @@ const DEMO_ACCOUNTS = IS_DEV_MODE
         label: "Student",
         subtitle: "Student Demo Account",
         email: "student@test.com",
-        password: import.meta.env.VITE_DEMO_STUDENT_PASSWORD || "",
+        password: import.meta.env.VITE_DEMO_STUDENT_PASSWORD || "Student@12345",
         icon: "🎓",
         color: "#8b5cf6",
         gradient: "linear-gradient(135deg, rgba(139, 92, 246, 0.15), rgba(99, 102, 241, 0.15))",
@@ -23,7 +23,7 @@ const DEMO_ACCOUNTS = IS_DEV_MODE
         label: "Faculty",
         subtitle: "Faculty Demo Account",
         email: "faculty@test.com",
-        password: import.meta.env.VITE_DEMO_FACULTY_PASSWORD || "",
+        password: import.meta.env.VITE_DEMO_FACULTY_PASSWORD || "Faculty@12345",
         icon: "👨‍🏫",
         color: "#06b6d4",
         gradient: "linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(59, 130, 246, 0.15))",
@@ -34,7 +34,7 @@ const DEMO_ACCOUNTS = IS_DEV_MODE
         label: "Volunteer",
         subtitle: "Volunteer Demo Account",
         email: "volunteer@test.com",
-        password: import.meta.env.VITE_DEMO_VOLUNTEER_PASSWORD || "",
+        password: import.meta.env.VITE_DEMO_VOLUNTEER_PASSWORD || "Volunteer@12345",
         icon: "🧑‍💼",
         color: "#10b981",
         gradient: "linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(20, 184, 166, 0.15))",
@@ -45,7 +45,7 @@ const DEMO_ACCOUNTS = IS_DEV_MODE
         label: "Admin",
         subtitle: "Admin Demo Account",
         email: "admin@test.com",
-        password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || "",
+        password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || "Admin@12345",
         icon: "🛡️",
         color: "#ec4899",
         gradient: "linear-gradient(135deg, rgba(236, 72, 153, 0.15), rgba(168, 85, 247, 0.15))",
@@ -54,7 +54,7 @@ const DEMO_ACCOUNTS = IS_DEV_MODE
   : [];
 
 export default function TestUsersModal({ isOpen, onClose, onUseAccount, onLoginNow, isLoggingIn }) {
-  if (!IS_DEV_MODE) return null;
+  if (!DEMO_ACCOUNTS_ENABLED) return null;
   const [activeFilter, setActiveFilter] = useState("all");
   const [revealedPasswords, setRevealedPasswords] = useState({});
 
@@ -354,7 +354,7 @@ export default function TestUsersModal({ isOpen, onClose, onUseAccount, onLoginN
                                 border: "1px solid rgba(16, 185, 129, 0.3)",
                               }}
                             >
-                              ⚡ No Auth Required
+                              Demo Account
                             </span>
                           </div>
                           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
