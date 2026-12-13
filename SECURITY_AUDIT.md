@@ -71,7 +71,7 @@ A full security, concurrency, and reliability hardening pass was completed acros
 ## 4. What Remains (Not Yet Verified Live)
 
 - **Live Vercel deployment headers & backend connectivity:** No git repository exists locally (`not a git repository`) and no changes have been committed, pushed, or deployed yet. Live headers on `https://updated-event-sphere-ims6.vercel.app/` will only reflect these updates after you commit, push, and redeploy.
-- **Broken backend API rewrite destination in `frontend/vercel.json`:** Live probe of `https://updated-event-sphere-ims6.vercel.app/api/health` returned `404` (`X-Vercel-Error: DEPLOYMENT_NOT_FOUND`), matching the rewrite in `smart-event-management-system/frontend/vercel.json` pointing to `https://final-project-three-rose.vercel.app/api/:path*`. You must update this destination URL to your active Vercel backend deployment URL (or deploy full-stack from root).
+- **Backend API rewrite destination in `frontend/vercel.json`:** Initial live probe of `https://updated-event-sphere-ims6.vercel.app/api/health` returned `404` (`X-Vercel-Error: DEPLOYMENT_NOT_FOUND`) because `smart-event-management-system/frontend/vercel.json` pointed `/api/:path*` to `https://final-project-three-rose.vercel.app/api/:path*`. Updated the rewrite and CSP `connect-src` to `https://updated-event-sphere.vercel.app` (verified live `200 OK` on `/api/health` and `/api/auth/forgot-password`); awaiting push & Vercel frontend redeploy to take effect on the frontend domain.
 - **Firebase Emulator / Production Rules Deployment:** `firestore.rules` and `storage.rules` have not been deployed to Firebase (`firebase deploy --only firestore:rules,storage`).
 
 ---
