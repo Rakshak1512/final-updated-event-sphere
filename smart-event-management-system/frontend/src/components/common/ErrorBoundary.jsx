@@ -92,7 +92,7 @@ export class ErrorBoundaryBase extends React.Component {
                 "A temporary interface error occurred. Your account and stored data remain completely safe."}
             </p>
 
-            {this.state.error?.message && (
+            {import.meta.env.DEV && this.state.error?.message && (
               <div
                 style={{
                   background: "rgba(0, 0, 0, 0.25)",
@@ -140,7 +140,7 @@ export class ErrorBoundaryBase extends React.Component {
                   this.handleReset();
                   let targetHome = "/";
                   try {
-                    const raw = localStorage.getItem("eventsphere_user");
+                    const raw = localStorage.getItem("sems-user");
                     if (raw) {
                       const u = JSON.parse(raw);
                       const r = String(u.role || "").toLowerCase();

@@ -2,8 +2,9 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
+from app.core.rate_limit import rate_limit_dep
 from app.db import firestore_service as db_service
-from app.dependencies import require_role
+from app.dependencies import get_current_approved_user, require_role
 from app.models.notification import NotificationType
 from app.models.registration import RegistrationStatus
 from app.models.user import RoleEnum, User
@@ -46,7 +47,7 @@ def search_student_for_team_endpoint(
     return StudentSearchOut(**student_info)
 
 
-@router.post("/team", response_model=TeamOut, status_code=status.HTTP_201_CREATED)
+@router.post("/team", response_model=TeamOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit_dep("event_register", 15, 60))])
 def register_team(
     payload: TeamCreate,
     current_user: User = Depends(require_role(RoleEnum.student)),
@@ -77,7 +78,7 @@ def get_my_teams(
     return db_service.get_my_teams(current_user.id)
 
 
-@router.post("", response_model=RegistrationOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=RegistrationOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit_dep("event_register", 15, 60))])
 def register_for_event(
     payload: RegistrationCreate,
     current_user: User = Depends(require_role(RoleEnum.student)),
@@ -147,14 +148,10 @@ def register_for_event(
 
     fresh_reg = db_service.get_registration_by_id(registration.id)
 
-    # Real-time WebSocket broadcast: new registration created
+    # Real-time WebSocket broadcast: anonymized event capacity refresh
     notify_clients_sync({
         "type": "REGISTRATION_CREATED",
-        "registration_id": fresh_reg.id,
         "event_id": event.id,
-        "student_id": current_user.id,
-        "status": fresh_reg.status.value if hasattr(fresh_reg.status, "value") else str(fresh_reg.status),
-        "ticket_code": fresh_reg.ticket_code,
     }, event_id=event.id)
 
     return fresh_reg
@@ -171,14 +168,21 @@ def my_registrations(
 
 
 @router.get("/{registration_id}/qr")
-def get_registration_qr(registration_id: int):
+def get_registration_qr(
+    registration_id: int,
+    current_user: User = Depends(get_current_approved_user),
+):
     """
     Dynamically generates the QR code for a given registration.
-    Guaranteed permanent across server restarts and deployments.
+    Restricted to the owning student or authorized event staff.
     """
     registration = db_service.get_registration_by_id(registration_id)
     if not registration:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Registration not found")
+
+    user_role_val = (current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)).lower()
+    if user_role_val == "student" and registration.student_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only access your own QR ticket")
 
     ticket_code = registration.ticket_code or f"REG-{registration.id}"
     qr_payload = f"TICKET:{ticket_code}|EVENT:{registration.event_id}|STUDENT:{registration.student_id}"
@@ -188,27 +192,44 @@ def get_registration_qr(registration_id: int):
         content=png_bytes,
         media_type="image/png",
         headers={
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "private, max-age=3600",
             "Content-Disposition": f'inline; filename="qr-{ticket_code}.png"',
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
 
 @router.get("/ticket/{ticket_code}/qr")
-def get_ticket_qr(ticket_code: str):
+def get_ticket_qr(
+    ticket_code: str,
+    current_user: User = Depends(get_current_approved_user),
+):
     """
-    Dynamically generates QR code for a ticket code.
+    Dynamically generates QR code for an authenticated user's ticket code.
+    Restricted to the owning student or authorized event staff.
     """
-    clean_code = ticket_code.strip()
-    qr_payload = f"TICKET:{clean_code}"
+    clean_code = ticket_code.strip()[:64]
+    if not clean_code or not all(c.isalnum() or c in ("-", "_") for c in clean_code):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid ticket code")
+
+    registration = db_service.get_registration_by_ticket_code(clean_code)
+    if not registration:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    user_role_val = (current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)).lower()
+    if user_role_val == "student" and registration.student_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only access your own QR ticket")
+
+    qr_payload = f"TICKET:{registration.ticket_code or clean_code}|EVENT:{registration.event_id}|STUDENT:{registration.student_id}"
     png_bytes = generate_qr_png_bytes(qr_payload)
 
     return Response(
         content=png_bytes,
         media_type="image/png",
         headers={
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "private, max-age=3600",
             "Content-Disposition": f'inline; filename="qr-{clean_code}.png"',
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -225,14 +246,11 @@ def cancel_registration(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
 
-    # Real-time WebSocket broadcast: student cancelled registration
+    # Real-time WebSocket broadcast: anonymized cancellation refresh
     if reg:
         notify_clients_sync({
             "type": "REGISTRATION_CANCELLED",
-            "registration_id": registration_id,
             "event_id": reg.event_id,
-            "student_id": current_user.id,
-            "status": "cancelled",
         }, event_id=reg.event_id)
 
     return {"message": "Registration cancelled successfully"}
@@ -301,9 +319,15 @@ def download_slip(
 def check_event_management_access(event, user: User) -> bool:
     if not event or not user:
         return False
-    user_role_val = user.role.value if hasattr(user.role, "value") else str(user.role).lower()
-    if user_role_val in ("admin", "faculty"):
+    user_role_val = (user.role.value if hasattr(user.role, "value") else str(user.role)).lower()
+    if user_role_val == "admin":
         return True
+    if user_role_val == "faculty":
+        if event.created_by == user.id:
+            return True
+        if getattr(event, "organizer_department", None) and getattr(user, "department", None):
+            if event.organizer_department.strip().lower() == user.department.strip().lower():
+                return True
     return False
 
 
@@ -437,14 +461,10 @@ def update_registration_status(
         except Exception as e:
             logger.error("[EMAIL ERROR] Exception during cancellation email dispatch to %s: %s", student.email, e, exc_info=True)
 
-    # Real-time WebSocket broadcast: registration status changed
+    # Real-time WebSocket broadcast: anonymized registration status refresh
     notify_clients_sync({
         "type": "REGISTRATION_STATUS_CHANGED",
-        "registration_id": updated_reg.id,
         "event_id": updated_reg.event_id,
-        "student_id": updated_reg.student_id,
-        "status": updated_reg.status.value if hasattr(updated_reg.status, "value") else str(updated_reg.status),
-        "ticket_code": updated_reg.ticket_code,
     }, event_id=updated_reg.event_id)
 
     return updated_reg

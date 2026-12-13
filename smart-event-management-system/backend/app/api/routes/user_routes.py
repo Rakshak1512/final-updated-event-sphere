@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.core.security import hash_password, verify_password
@@ -84,7 +86,10 @@ def change_password(
 
     db_service.update_user(
         current_user.id,
-        {"hashed_password": hash_password(payload.new_password)},
+        {
+            "hashed_password": hash_password(payload.new_password),
+            "token_valid_after": datetime.now(timezone.utc),
+        },
     )
     return {"message": "Password updated successfully"}
 

@@ -2,92 +2,29 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // All mutations are performed exclusively via the FastAPI Backend using Firebase Admin SDK.
+    // Direct client SDK writes are denied across all collections to prevent privilege escalation,
+    // seat overbooking, and data tampering.
+
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == string(userId);
-    }
-
-    function isRole(role) {
-      return isAuthenticated() && request.auth.token.role == role;
-    }
-
-    function isAdmin() {
-      return isRole('admin');
-    }
-
-    function isFaculty() {
-      return isRole('faculty') || isAdmin();
-    }
-
-    // Counters & System metadata (Admin SDK / backend transaction only)
-    match /_counters/{counterId} {
-      allow read, write: if false; // Only accessible via Firebase Admin SDK backend
-    }
-
-    match /system/{docId} {
-      allow read, write: if false; // Internal locks & meta accessible only by Backend
-    }
-
-    match /pending_registrations/{docId} {
-      allow read, write: if false; // Verification state managed solely by Backend Admin SDK
-    }
-
-    // Users Collection
-    match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow create: if false; // All account creation goes through backend API after OTP verification
-      allow update: if isOwner(userId) || isAdmin();
-      allow delete: if isOwner(userId) || isAdmin();
-    }
-
-    // Events Collection
+    // Events Collection: public read-only catalog; all writes via Backend Admin SDK
     match /events/{eventId} {
-      allow read: if true; // Publicly browsable
-      allow create, update: if isFaculty();
-      allow delete: if isFaculty();
+      allow read: if true;
+      allow write: if false;
     }
 
-    // Registrations Collection
-    match /registrations/{registrationId} {
-      allow read: if isAuthenticated() && (
-        resource.data.student_id == request.auth.uid || isFaculty()
-      );
-      allow create: if isAuthenticated();
-      allow update, delete: if isAuthenticated() && (
-        resource.data.student_id == request.auth.uid || isFaculty()
-      );
+    // Users Collection: strictly owner-only read by matching email/uid if needed; no client writes
+    match /users/{userId} {
+      allow read: if isAuthenticated() && request.auth.token.email == resource.data.email;
+      allow write: if false;
     }
 
-    // Certificates Collection
-    match /certificates/{certificateId} {
-      allow read: if isAuthenticated();
-      allow create, update, delete: if isFaculty();
-    }
-
-    // Notifications Collection
-    match /notifications/{notificationId} {
-      allow read, update: if isAuthenticated() && resource.data.user_id == request.auth.uid;
-      allow create: if isAuthenticated();
-      allow delete: if isAuthenticated() && (resource.data.user_id == request.auth.uid || isAdmin());
-    }
-
-    // Password Resets & Email Verifications (Backend managed)
-    match /password_resets/{resetId} {
-      allow read, write: if false; // Managed securely by Backend Admin SDK
-    }
-
-    match /email_verifications/{verificationId} {
-      allow read, write: if false; // Managed securely by Backend Admin SDK
-    }
-
-    // Audit Logs
-    match /audit_logs/{logId} {
-      allow read: if isAdmin();
-      allow write: if false; // Appended only by Backend Admin SDK
+    // All other collections are managed exclusively by the FastAPI Backend Admin SDK
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

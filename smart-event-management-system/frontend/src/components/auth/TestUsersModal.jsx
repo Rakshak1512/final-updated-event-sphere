@@ -1,54 +1,60 @@
 import { useState, useEffect } from "react";
 import { FiX, FiEye, FiEyeOff, FiLogIn, FiCheck, FiArrowRight } from "react-icons/fi";
 
-const DEMO_ACCOUNTS = [
-  {
-    role: "student",
-    title: "Student",
-    label: "Student",
-    subtitle: "Student Demo Account",
-    email: "student@test.com",
-    password: "Student@12345",
-    icon: "🎓",
-    color: "#8b5cf6",
-    gradient: "linear-gradient(135deg, rgba(139, 92, 246, 0.15), rgba(99, 102, 241, 0.15))",
-  },
-  {
-    role: "faculty",
-    title: "Faculty",
-    label: "Faculty",
-    subtitle: "Faculty Demo Account",
-    email: "faculty@test.com",
-    password: "Faculty@12345",
-    icon: "👨‍🏫",
-    color: "#06b6d4",
-    gradient: "linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(59, 130, 246, 0.15))",
-  },
-  {
-    role: "volunteer",
-    title: "Volunteer",
-    label: "Volunteer",
-    subtitle: "Volunteer Demo Account",
-    email: "volunteer@test.com",
-    password: "Volunteer@12345",
-    icon: "🧑‍💼",
-    color: "#10b981",
-    gradient: "linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(20, 184, 166, 0.15))",
-  },
-  {
-    role: "admin",
-    title: "Admin",
-    label: "Admin",
-    subtitle: "Admin Demo Account",
-    email: "admin@test.com",
-    password: "Admin@12345",
-    icon: "🛡️",
-    color: "#ec4899",
-    gradient: "linear-gradient(135deg, rgba(236, 72, 153, 0.15), rgba(168, 85, 247, 0.15))",
-  },
-];
+const IS_DEV_MODE = import.meta.env.DEV;
+
+// Only expose local demo credentials in development builds, never in production bundles.
+const DEMO_ACCOUNTS = IS_DEV_MODE
+  ? [
+      {
+        role: "student",
+        title: "Student",
+        label: "Student",
+        subtitle: "Student Demo Account",
+        email: "student@test.com",
+        password: import.meta.env.VITE_DEMO_STUDENT_PASSWORD || "",
+        icon: "🎓",
+        color: "#8b5cf6",
+        gradient: "linear-gradient(135deg, rgba(139, 92, 246, 0.15), rgba(99, 102, 241, 0.15))",
+      },
+      {
+        role: "faculty",
+        title: "Faculty",
+        label: "Faculty",
+        subtitle: "Faculty Demo Account",
+        email: "faculty@test.com",
+        password: import.meta.env.VITE_DEMO_FACULTY_PASSWORD || "",
+        icon: "👨‍🏫",
+        color: "#06b6d4",
+        gradient: "linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(59, 130, 246, 0.15))",
+      },
+      {
+        role: "volunteer",
+        title: "Volunteer",
+        label: "Volunteer",
+        subtitle: "Volunteer Demo Account",
+        email: "volunteer@test.com",
+        password: import.meta.env.VITE_DEMO_VOLUNTEER_PASSWORD || "",
+        icon: "🧑‍💼",
+        color: "#10b981",
+        gradient: "linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(20, 184, 166, 0.15))",
+      },
+      {
+        role: "admin",
+        title: "Admin",
+        label: "Admin",
+        subtitle: "Admin Demo Account",
+        email: "admin@test.com",
+        password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || "",
+        icon: "🛡️",
+        color: "#ec4899",
+        gradient: "linear-gradient(135deg, rgba(236, 72, 153, 0.15), rgba(168, 85, 247, 0.15))",
+      },
+    ]
+  : [];
 
 export default function TestUsersModal({ isOpen, onClose, onUseAccount, onLoginNow, isLoggingIn }) {
+  if (!IS_DEV_MODE) return null;
   const [activeFilter, setActiveFilter] = useState("all");
   const [revealedPasswords, setRevealedPasswords] = useState({});
 

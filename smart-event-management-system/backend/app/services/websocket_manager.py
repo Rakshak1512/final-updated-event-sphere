@@ -57,11 +57,22 @@ class WebSocketManager:
             self.disconnect(d)
 
     async def broadcast_to_event(self, event_id: str, message: dict):
-        """Broadcast message to clients subscribed to a specific event as well as globally."""
+        """Broadcast anonymized refresh signal to subscribers of a specific event (and authenticated global listeners)."""
         eid = str(event_id)
-        message["event_id"] = eid
-        # Send globally so dashboards and event lists update as well
-        await self.broadcast(message)
+        safe_msg = {"type": message.get("type", "EVENT_UPDATED"), "event_id": eid}
+        targets = self.event_subscribers.get(eid) or self.active_connections
+        if not targets:
+            return
+        payload = json.dumps(safe_msg)
+        dead = []
+        for connection in list(targets):
+            try:
+                await connection.send_text(payload)
+            except Exception as e:
+                logger.warning(f"[WS] Send failed, marking client dead: {e}")
+                dead.append(connection)
+        for d in dead:
+            self.disconnect(d)
 
 
 ws_manager = WebSocketManager()

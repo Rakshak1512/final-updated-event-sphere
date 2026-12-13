@@ -3,6 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
+from app.core.rate_limit import rate_limit_dep
 from app.db import firestore_service as db_service
 from app.dependencies import require_role
 from app.models.user import RoleEnum, User
@@ -26,8 +27,8 @@ def list_events(
     date_to: Optional[date] = Query(None),
     sort_by: str = Query("event_date", pattern="^(event_date|title|available_seats|created_at)$"),
     sort_order: str = Query("asc", pattern="^(asc|desc)$"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=500),
+    page: int = Query(1, ge=1, le=1000),
+    page_size: int = Query(10, ge=1, le=100),
 ):
     total, items = db_service.list_events(
         search=search,
@@ -75,6 +76,25 @@ def get_event_history(
     return db_service.get_event_edit_history(event_id)
 
 
+def _validate_poster_url(poster_url: Optional[str]) -> Optional[str]:
+    if not poster_url:
+        return None
+    clean = poster_url.replace("\\", "/").strip()
+    if not clean:
+        return None
+    if len(clean) > 1000:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Poster URL is too long")
+    lower = clean.lower()
+    if lower.startswith(("https://", "/api/uploads/", "uploads/")):
+        return clean
+    if lower.startswith("data:image/"):
+        return clean
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="Poster URL must use https:// or an uploaded media path.",
+    )
+
+
 @router.get("/{event_id}/poster")
 def get_event_poster(event_id: int):
     event = db_service.get_event_by_id(event_id)
@@ -82,44 +102,51 @@ def get_event_poster(event_id: int):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event poster not found")
     from fastapi.responses import RedirectResponse
     clean = event.poster_url.replace("\\", "/").strip()
-    if clean.startswith(("http://", "https://", "data:", "blob:")):
+    if clean.lower().startswith("https://"):
         return RedirectResponse(url=clean)
+    if clean.lower().startswith(("http://", "data:", "blob:", "javascript:")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported poster URL scheme")
     rel = clean.lstrip("/")
     if rel.startswith("uploads/"):
         rel = rel[len("uploads/") :]
+    if rel.startswith("api/uploads/"):
+        rel = rel[len("api/uploads/") :]
     return RedirectResponse(url=f"/api/uploads/{rel}")
 
 
 @router.post("", response_model=EventOut, status_code=status.HTTP_201_CREATED)
 async def create_event(
-    title: str = Form(...),
-    description: str = Form(...),
-    category: str = Form(...),
-    venue: str = Form(...),
-    event_date: str = Form(...),
-    event_time: str = Form(...),
-    total_seats: int = Form(...),
-    registration_type: str = Form("both"),
-    max_team_size: int = Form(4),
-    rules: Optional[str] = Form(None),
-    requirements: Optional[str] = Form(None),
+    title: str = Form(..., min_length=3, max_length=200),
+    description: str = Form(..., min_length=10, max_length=5000),
+    category: str = Form(..., min_length=2, max_length=100),
+    venue: str = Form(..., min_length=2, max_length=200),
+    event_date: str = Form(..., min_length=8, max_length=30),
+    event_time: str = Form(..., min_length=1, max_length=30),
+    total_seats: int = Form(..., ge=1, le=50000),
+    registration_type: str = Form("both", pattern="^(individual|team|both)$"),
+    max_team_size: int = Form(4, ge=2, le=20),
+    rules: Optional[str] = Form(None, max_length=5000),
+    requirements: Optional[str] = Form(None, max_length=5000),
     poster: Optional[UploadFile] = File(None),
-    poster_url: Optional[str] = Form(None),
+    poster_url: Optional[str] = Form(None, max_length=1000),
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),
 ):
-    final_poster_url = poster_url.strip() if poster_url and poster_url.strip() else None
+    final_poster_url = _validate_poster_url(poster_url)
     if poster:
         final_poster_url = await save_upload(poster, "event_posters")
 
-    parsed_date = date.fromisoformat(str(event_date).strip()) if isinstance(event_date, str) else event_date
+    try:
+        parsed_date = date.fromisoformat(str(event_date).strip()[:10]) if isinstance(event_date, str) else event_date
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid event_date format (expected YYYY-MM-DD)")
 
     event = db_service.create_event(
-        title=title,
-        description=description,
-        category=category,
-        venue=venue,
+        title=title.strip(),
+        description=description.strip(),
+        category=category.strip(),
+        venue=venue.strip(),
         event_date=parsed_date,
-        event_time=event_time,
+        event_time=event_time.strip(),
         total_seats=total_seats,
         available_seats=total_seats,
         poster_url=final_poster_url,
@@ -135,24 +162,25 @@ async def create_event(
 @router.put("/{event_id}", response_model=EventOut)
 async def update_event(
     event_id: int,
-    title: Optional[str] = Form(None),
-    description: Optional[str] = Form(None),
-    category: Optional[str] = Form(None),
-    venue: Optional[str] = Form(None),
-    event_date: Optional[str] = Form(None),
-    event_time: Optional[str] = Form(None),
-    total_seats: Optional[int] = Form(None),
-    registration_type: Optional[str] = Form(None),
-    max_team_size: Optional[int] = Form(None),
-    rules: Optional[str] = Form(None),
-    requirements: Optional[str] = Form(None),
+    title: Optional[str] = Form(None, min_length=3, max_length=200),
+    description: Optional[str] = Form(None, min_length=10, max_length=5000),
+    category: Optional[str] = Form(None, min_length=2, max_length=100),
+    venue: Optional[str] = Form(None, min_length=2, max_length=200),
+    event_date: Optional[str] = Form(None, max_length=30),
+    event_time: Optional[str] = Form(None, max_length=30),
+    total_seats: Optional[int] = Form(None, ge=1, le=50000),
+    registration_type: Optional[str] = Form(None, pattern="^(individual|team|both)$"),
+    max_team_size: Optional[int] = Form(None, ge=2, le=20),
+    rules: Optional[str] = Form(None, max_length=5000),
+    requirements: Optional[str] = Form(None, max_length=5000),
     poster: Optional[UploadFile] = File(None),
-    poster_url: Optional[str] = Form(None),
+    poster_url: Optional[str] = Form(None, max_length=1000),
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),
 ):
     event = db_service.get_event_by_id(event_id)
     if not event:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    _check_event_report_access(event, current_user)
 
     registered_count = event.total_seats - event.available_seats
     updates = {}
@@ -171,7 +199,10 @@ async def update_event(
         updates["venue"] = venue
         changed_fields["venue"] = {"old": event.venue, "new": venue}
     if event_date is not None and str(event_date).strip():
-        parsed_d = date.fromisoformat(str(event_date).strip())
+        try:
+            parsed_d = date.fromisoformat(str(event_date).strip()[:10])
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid event_date format (expected YYYY-MM-DD)")
         if parsed_d != event.event_date:
             updates["event_date"] = parsed_d
             changed_fields["event_date"] = {"old": str(event.event_date), "new": str(parsed_d)}
@@ -209,12 +240,11 @@ async def update_event(
         if old_poster and not old_poster.startswith("http"):
             delete_file_if_exists(old_poster)
     elif poster_url is not None:
-        clean_p = poster_url.strip()
+        clean_p = _validate_poster_url(poster_url)
         if clean_p and clean_p != event.poster_url:
             updates["poster_url"] = clean_p
             changed_fields["poster"] = {"old": "Previous Poster", "new": "Updated Poster"}
 
-    # Any authenticated faculty or admin can update the event; original created_by remains untouched!
     updates["updated_by"] = current_user.id
     updates["updated_by_name"] = current_user.name
     updated_event = db_service.update_event(event_id, updates)
@@ -240,6 +270,7 @@ def delete_event(
     event = db_service.get_event_by_id(event_id)
     if not event:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    _check_event_report_access(event, current_user)
 
     if event.poster_url:
         delete_file_if_exists(event.poster_url)
@@ -292,7 +323,7 @@ def get_event_report(
     return report
 
 
-@router.get("/{event_id}/report/pdf")
+@router.get("/{event_id}/report/pdf", dependencies=[Depends(rate_limit_dep("pdf_export", 20, 60))])
 def download_event_report_pdf(
     event_id: int,
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),

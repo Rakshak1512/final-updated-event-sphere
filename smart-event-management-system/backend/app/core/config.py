@@ -7,7 +7,7 @@ from functools import lru_cache
 from typing import Any, List
 
 from dotenv import load_dotenv
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -148,11 +148,27 @@ class Settings(BaseSettings):
     # CORS
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Rate limiting
+    # Rate limiting (optional Redis URL e.g. Upstash redis:// or rediss:// for serverless)
     RATE_LIMIT_PER_MINUTE: int = 60
+    RATE_LIMIT_STORAGE_URI: str = ""
 
-    # Demo/test accounts. Keep enabled only when demo accounts are desired.
+    # Demo/test accounts. Never enabled in production.
     SEED_TEST_USERS: bool = False
+
+    # Never allow public admin self-registration in production
+    ALLOW_ADMIN_REGISTRATION: bool = False
+
+    @model_validator(mode="after")
+    def validate_production_security(self):
+        env = (self.APP_ENV or "").strip().lower()
+        if env == "production":
+            if not self.SECRET_KEY or self.SECRET_KEY == "insecure-dev-secret-change-me" or len(self.SECRET_KEY) < 32:
+                raise ValueError("SECRET_KEY must be set to a strong (>=32 char) secret in production.")
+            if self.DEBUG:
+                self.DEBUG = False
+            if self.SEED_TEST_USERS:
+                self.SEED_TEST_USERS = False
+        return self
 
     @property
     def upload_dir_abs(self) -> str:
@@ -165,15 +181,13 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        raw_list = [o.strip().rstrip("/") for o in self.CORS_ORIGINS.split(",") if o.strip()]
-        if "*" in raw_list:
-            return ["*"]
+        raw_list = [o.strip().rstrip("/") for o in self.CORS_ORIGINS.split(",") if o.strip() and o.strip() != "*"]
         if self.FRONTEND_URL and self.FRONTEND_URL.strip():
             clean_fe = self.FRONTEND_URL.strip().rstrip("/")
-            if clean_fe and clean_fe not in raw_list:
+            if clean_fe and clean_fe != "*" and clean_fe not in raw_list:
                 raw_list.append(clean_fe)
-        # Always include localhost in development for convenience
-        if self.APP_ENV == "development":
+        # Include localhost only in non-production environments
+        if (self.APP_ENV or "").strip().lower() != "production":
             for default_origin in ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"]:
                 if default_origin not in raw_list:
                     raw_list.append(default_origin)

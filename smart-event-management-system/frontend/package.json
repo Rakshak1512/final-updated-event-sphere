@@ -14,7 +14,6 @@
     "chart.js": "^4.4.3",
     "firebase": "^12.19.0",
     "framer-motion": "^11.2.10",
-    "hono": "^4.13.13",
     "html5-qrcode": "^2.3.8",
     "jose": "^6.2.12",
     "jspdf": "^4.2.1",

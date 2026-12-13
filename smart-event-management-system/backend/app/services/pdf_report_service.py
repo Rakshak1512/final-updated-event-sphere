@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import io
 import os
 from typing import List, Optional
+from xml.sax.saxutils import escape as xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.colors import HexColor
@@ -25,6 +26,13 @@ from reportlab.platypus import (
 )
 
 from app.models.user import User
+
+
+def _esc(val: object, default: str = "") -> str:
+    """Escape dynamic text for ReportLab XML Paragraph markup."""
+    if val is None or val == "":
+        return xml_escape(default)
+    return xml_escape(str(val))
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -325,24 +333,24 @@ def generate_student_approval_pdf(students: List[User], report_type_label: str) 
 
         status_cells = [Paragraph(st_text, st_style)]
         if st == "REJECTED" and getattr(s, "rejection_reason", None):
-            status_cells.append(Paragraph(f"<i>Reason: {s.rejection_reason[:50]}</i>", styles["cell_muted"]))
+            status_cells.append(Paragraph(f"<i>Reason: {_esc(s.rejection_reason[:50])}</i>", styles["cell_muted"]))
 
         table_rows.append([
             Paragraph(str(idx), styles["cell_muted"]),
-            Paragraph(f"<b>{s.name or 'N/A'}</b>", styles["cell_bold"]),
-            Paragraph(s.registration_number or "—", styles["cell_muted"]),
-            Paragraph(s.email or "—", styles["cell"]),
-            Paragraph(course_val, styles["cell"]),
-            Paragraph(dept_val, styles["cell"]),
-            Paragraph(sem_val, styles["cell"]),
-            Paragraph(_format_date(s.created_at), styles["cell"]),
+            Paragraph(f"<b>{_esc(s.name, 'N/A')}</b>", styles["cell_bold"]),
+            Paragraph(_esc(s.registration_number, "—"), styles["cell_muted"]),
+            Paragraph(_esc(s.email, "—"), styles["cell"]),
+            Paragraph(_esc(course_val), styles["cell"]),
+            Paragraph(_esc(dept_val), styles["cell"]),
+            Paragraph(_esc(sem_val), styles["cell"]),
+            Paragraph(_esc(_format_date(s.created_at)), styles["cell"]),
             status_cells if len(status_cells) > 1 else status_cells[0],
         ])
 
     if len(students) == 0:
         table_rows.append([
             Paragraph("—", styles["cell_muted"]),
-            Paragraph(f"No student records found under '{report_type_label}'.", styles["cell_muted"]),
+            Paragraph(f"No student records found under '{_esc(report_type_label)}'.", styles["cell_muted"]),
             Paragraph("—", styles["cell_muted"]),
             Paragraph("—", styles["cell_muted"]),
             Paragraph("—", styles["cell_muted"]),
@@ -490,23 +498,23 @@ def generate_faculty_approval_pdf(faculty_list: List[User], report_type_label: s
 
         status_cells = [Paragraph(st_text, st_style)]
         if st == "REJECTED" and getattr(f, "rejection_reason", None):
-            status_cells.append(Paragraph(f"<i>Reason: {f.rejection_reason[:50]}</i>", styles["cell_muted"]))
+            status_cells.append(Paragraph(f"<i>Reason: {_esc(f.rejection_reason[:50])}</i>", styles["cell_muted"]))
 
         table_rows.append([
             Paragraph(str(idx), styles["cell_muted"]),
-            Paragraph(f"<b>{f.name or 'N/A'}</b>", styles["cell_bold"]),
-            Paragraph(fac_id, styles["cell_muted"]),
-            Paragraph(f.email or "—", styles["cell"]),
-            Paragraph(dept_val, styles["cell"]),
-            Paragraph(designation, styles["cell"]),
-            Paragraph(_format_date(f.created_at), styles["cell"]),
+            Paragraph(f"<b>{_esc(f.name, 'N/A')}</b>", styles["cell_bold"]),
+            Paragraph(_esc(fac_id), styles["cell_muted"]),
+            Paragraph(_esc(f.email, "—"), styles["cell"]),
+            Paragraph(_esc(dept_val), styles["cell"]),
+            Paragraph(_esc(designation), styles["cell"]),
+            Paragraph(_esc(_format_date(f.created_at)), styles["cell"]),
             status_cells if len(status_cells) > 1 else status_cells[0],
         ])
 
     if len(faculty_list) == 0:
         table_rows.append([
             Paragraph("—", styles["cell_muted"]),
-            Paragraph(f"No faculty records found under '{report_type_label}'.", styles["cell_muted"]),
+            Paragraph(f"No faculty records found under '{_esc(report_type_label)}'.", styles["cell_muted"]),
             Paragraph("—", styles["cell_muted"]),
             Paragraph("—", styles["cell_muted"]),
             Paragraph("—", styles["cell_muted"]),
@@ -654,17 +662,17 @@ def generate_volunteer_approval_pdf(volunteers: List[User], report_type_label: s
 
         status_cells = [Paragraph(st_text, st_style)]
         if st == "REJECTED" and getattr(v, "rejection_reason", None):
-            status_cells.append(Paragraph(f"<i>Reason: {v.rejection_reason[:50]}</i>", styles["cell_muted"]))
+            status_cells.append(Paragraph(f"<i>Reason: {_esc(v.rejection_reason[:50])}</i>", styles["cell_muted"]))
 
         table_rows.append([
             Paragraph(str(idx), styles["cell_muted"]),
-            Paragraph(f"<b>{v.name or 'N/A'}</b>", styles["cell_bold"]),
-            Paragraph(vol_id, styles["cell_muted"]),
-            Paragraph(v.email or "—", styles["cell"]),
-            Paragraph(dept_val, styles["cell"]),
-            Paragraph(course_val, styles["cell"]),
-            Paragraph(sem_val, styles["cell"]),
-            Paragraph(_format_date(v.created_at), styles["cell"]),
+            Paragraph(f"<b>{_esc(v.name, 'N/A')}</b>", styles["cell_bold"]),
+            Paragraph(_esc(vol_id), styles["cell_muted"]),
+            Paragraph(_esc(v.email, "—"), styles["cell"]),
+            Paragraph(_esc(dept_val), styles["cell"]),
+            Paragraph(_esc(course_val), styles["cell"]),
+            Paragraph(_esc(sem_val), styles["cell"]),
+            Paragraph(_esc(_format_date(v.created_at)), styles["cell"]),
             status_cells if len(status_cells) > 1 else status_cells[0],
         ])
 
@@ -752,12 +760,12 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
 
     # 1. Header Banner with Brand Emblem Logo
     logo_flowable = _find_logo_image()
-    title_text = f"<b>{str(event.get('title', 'Event')).upper()}</b>"
+    title_text = f"<b>{_esc(str(event.get('title', 'Event')).upper())}</b>"
 
     brand_sub = Paragraph("<b>EVENTSPHERE</b> &bull; Institutional Event Intelligence Report", styles["brand"])
     ev_title_para = Paragraph(title_text, styles["title"])
     meta_para = Paragraph(
-        f"<b>Generated:</b> {_format_datetime(datetime.now(timezone.utc))} &bull; <b>Status:</b> {str(event.get('status', 'Active')).upper()}",
+        f"<b>Generated:</b> {_format_datetime(datetime.now(timezone.utc))} &bull; <b>Status:</b> {_esc(str(event.get('status', 'Active')).upper())}",
         styles["meta_val"],
     )
 
@@ -793,19 +801,19 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
     profile_data = [
         [
             Paragraph("<b>Event ID:</b>", styles["meta_label"]),
-            Paragraph(f"#{event.get('id', 'N/A')}", styles["meta_val"]),
+            Paragraph(f"#{_esc(event.get('id', 'N/A'))}", styles["meta_val"]),
             Paragraph("<b>Date & Time:</b>", styles["meta_label"]),
-            Paragraph(f"{_format_date(event.get('event_date'))} at {event.get('event_time', 'TBD')}", styles["meta_val"]),
+            Paragraph(f"{_esc(_format_date(event.get('event_date')))} at {_esc(event.get('event_time', 'TBD'))}", styles["meta_val"]),
             Paragraph("<b>Coordinator:</b>", styles["meta_label"]),
-            Paragraph(coord_name, styles["meta_val"]),
+            Paragraph(_esc(coord_name), styles["meta_val"]),
         ],
         [
             Paragraph("<b>Category:</b>", styles["meta_label"]),
-            Paragraph(str(event.get("category", "General")), styles["meta_val"]),
+            Paragraph(_esc(event.get("category", "General")), styles["meta_val"]),
             Paragraph("<b>Venue:</b>", styles["meta_label"]),
-            Paragraph(str(event.get("venue", "Campus Venue")), styles["meta_val"]),
+            Paragraph(_esc(event.get("venue", "Campus Venue")), styles["meta_val"]),
             Paragraph("<b>Total Capacity:</b>", styles["meta_label"]),
-            Paragraph(f"{event.get('total_seats', 0)} Seats ({summary.get('available_seats', 0)} Available)", styles["meta_val"]),
+            Paragraph(f"{_esc(event.get('total_seats', 0))} Seats ({_esc(summary.get('available_seats', 0))} Available)", styles["meta_val"]),
         ],
     ]
     prof_table = Table(profile_data, colWidths=[26 * mm, 60 * mm, 26 * mm, 66 * mm, 28 * mm, 63 * mm])
@@ -864,10 +872,10 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
         for b in branches[:6]:
             att_pct = round((b['attended'] / max(1, b['registered'])) * 100, 1) if b['registered'] > 0 else 0.0
             branch_rows.append([
-                Paragraph(str(b.get("department", "General")), styles["cell"]),
-                Paragraph(str(b.get("registered", 0)), styles["cell"]),
-                Paragraph(str(b.get("attended", 0)), styles["cell"]),
-                Paragraph(str(b.get("certificates", 0)), styles["cell"]),
+                Paragraph(_esc(b.get("department", "General")), styles["cell"]),
+                Paragraph(_esc(b.get("registered", 0)), styles["cell"]),
+                Paragraph(_esc(b.get("attended", 0)), styles["cell"]),
+                Paragraph(_esc(b.get("certificates", 0)), styles["cell"]),
                 Paragraph(f"{att_pct}%", styles["cell_bold"]),
             ])
         branch_table = Table(branch_rows, colWidths=[90 * mm, 45 * mm, 45 * mm, 45 * mm, 44 * mm])
@@ -914,10 +922,10 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
                 f_stars = "★" * r_val + "☆" * (5 - r_val)
                 f_date = str(f_item.get("created_at", ""))[:10]
                 fb_rows.append([
-                    Paragraph(str(f_item.get("student_name", "Student")), styles["cell_bold"]),
+                    Paragraph(_esc(f_item.get("student_name", "Student")), styles["cell_bold"]),
                     Paragraph(f"<font color='#d97706'><b>{f_stars}</b></font>", styles["cell"]),
-                    Paragraph(str(f_item.get("comments") or "Great event and well coordinated!"), styles["cell"]),
-                    Paragraph(f_date or "—", styles["cell_muted"]),
+                    Paragraph(_esc(f_item.get("comments") or "Great event and well coordinated!"), styles["cell"]),
+                    Paragraph(_esc(f_date, "—"), styles["cell_muted"]),
                 ])
             fb_table = Table(fb_rows, colWidths=[55 * mm, 35 * mm, 144 * mm, 35 * mm])
             fb_t_style = [
@@ -971,13 +979,13 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
 
         roster_rows.append([
             Paragraph(str(idx), styles["cell_muted"]),
-            Paragraph(f"<b>{a.get('student_name', 'Student')}</b>", styles["cell_bold"]),
-            Paragraph(f"<font face='Courier'>{a.get('registration_number', 'N/A')}</font>", styles["cell"]),
-            Paragraph(str(a.get("department", "General")), styles["cell"]),
-            Paragraph(f"<font face='Courier'>{a.get('ticket_code', '—')}</font>", styles["cell_muted"]),
-            Paragraph(str(a.get("status", "registered")).capitalize(), styles["cell"]),
-            Paragraph(f"<b>{a.get('attendance_status', 'Absent')}</b>", att_style),
-            Paragraph(chk_time, styles["cell_muted"]),
+            Paragraph(f"<b>{_esc(a.get('student_name', 'Student'))}</b>", styles["cell_bold"]),
+            Paragraph(f"<font face='Courier'>{_esc(a.get('registration_number', 'N/A'))}</font>", styles["cell"]),
+            Paragraph(_esc(a.get("department", "General")), styles["cell"]),
+            Paragraph(f"<font face='Courier'>{_esc(a.get('ticket_code', '—'))}</font>", styles["cell_muted"]),
+            Paragraph(_esc(str(a.get("status", "registered")).capitalize()), styles["cell"]),
+            Paragraph(f"<b>{_esc(a.get('attendance_status', 'Absent'))}</b>", att_style),
+            Paragraph(_esc(chk_time), styles["cell_muted"]),
             Paragraph("Issued" if a.get("certificate_issued") else "Not Issued", cert_style),
         ])
 

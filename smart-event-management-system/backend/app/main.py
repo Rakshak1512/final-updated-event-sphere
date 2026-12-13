@@ -1,15 +1,14 @@
 import logging
 import os
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
 from app.api.routes import (
     admin_routes,
@@ -29,16 +28,19 @@ from app.api.routes import (
 )
 from app.core.config import settings
 from app.core.firebase import init_firebase
+from app.core.rate_limit import limiter
+from app.dependencies import get_current_approved_user, get_current_user, require_role
+from app.models.user import RoleEnum, User
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("app")
-
-limiter = Limiter(key_func=get_remote_address, default_limits=[f"{settings.RATE_LIMIT_PER_MINUTE}/minute"])
 
 app = FastAPI(
     title=settings.APP_NAME,
     description="REST API for the Smart Event Management System (Firebase Edition)",
     version="1.0.0",
+    docs_url="/docs" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=800)
@@ -49,12 +51,24 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_origin_regex=r"https://.*\.vercel\.app|https://.*\.trycloudflare\.com|https://.*\.loca\.lt",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
     expose_headers=["Content-Disposition", "Content-Type", "Content-Length"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(self), microphone=(), geolocation=(self), payment=(), usb=()",
+    )
+    return response
 
 
 @app.middleware("http")
@@ -75,11 +89,11 @@ async def vercel_path_rewrite_middleware(request: Request, call_next):
         target_path = "/api"
 
     if target_path:
-        if not target_path.startswith("/"):
-            target_path = "/" + target_path
-        while "//" in target_path:
-            target_path = target_path.replace("//", "/")
-        request.scope["path"] = target_path
+        import posixpath
+        normalized = posixpath.normpath("/" + target_path.lstrip("/"))
+        if ".." in normalized.split("/"):
+            return JSONResponse(status_code=400, content={"detail": "Invalid path"})
+        request.scope["path"] = normalized
 
     return await call_next(request)
 
@@ -94,20 +108,44 @@ except Exception as _fs_err:
     logger.warning("Could not initialize local uploads directory: %s", _fs_err)
 
 
+ALLOWED_MEDIA_CATEGORIES = {"profile_pictures", "event_posters", "certificates"}
+ALLOWED_MEDIA_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
+
+
 @app.get("/api/uploads/{category}/{filename}", tags=["Media"])
 @app.get("/uploads/{category}/{filename}", tags=["Media"])
-async def serve_uploaded_media(category: str, filename: str):
+async def serve_uploaded_media(category: str, filename: str, request: Request):
     """
-    Authoritative media server for event posters, profile pictures, certificates, and QR codes.
-    Checks local disk cache first, then attempts Firebase Storage restore.
-    Returns streaming response with proper Content-Type and caching headers.
+    Authoritative media server for event posters, profile pictures, and certificates.
+    Validates category/extension allowlists and prevents path traversal or unauthenticated
+    access to sensitive certificate documents.
     """
     clean_cat = os.path.basename(category.strip())
     clean_fn = os.path.basename(filename.strip())
+    if clean_cat not in ALLOWED_MEDIA_CATEGORIES:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media category not found")
+
+    ext = os.path.splitext(clean_fn)[1].lower()
+    if ext not in ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported media type")
+
+    # Sensitive certificate files must only be fetched via authenticated download endpoints
+    if clean_cat == "certificates":
+        auth_header = request.headers.get("authorization", "")
+        token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if not token:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+        user = get_current_approved_user(get_current_user(token))
+        if not user:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
     rel_path = f"uploads/{clean_cat}/{clean_fn}"
+    base_dir = os.path.realpath(settings.upload_dir_abs)
+    local_path = os.path.realpath(os.path.join(base_dir, clean_cat, clean_fn))
+    if not local_path.startswith(base_dir + os.sep):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media path")
 
     file_bytes = None
-    local_path = os.path.join(settings.upload_dir_abs, clean_cat, clean_fn)
     if os.path.exists(local_path):
         try:
             with open(local_path, "rb") as f:
@@ -116,49 +154,35 @@ async def serve_uploaded_media(category: str, filename: str):
             logger.warning("Could not read local file %s: %s", local_path, e)
 
     if not file_bytes:
-        if clean_cat == "qrcodes":
-            # Pure local in-memory QR generation — zero network latency, never hangs or 404s
-            try:
-                from app.utils.qr_utils import generate_qr_png_bytes
-                code_candidate = clean_fn.replace(".png", "").replace(".jpg", "").strip()
-                qr_payload = f"TICKET:{code_candidate}"
-                file_bytes = generate_qr_png_bytes(qr_payload)
+        try:
+            from app.services.storage_service import download_from_firebase_storage
+
+            file_bytes = download_from_firebase_storage(rel_path)
+            if file_bytes:
                 try:
                     os.makedirs(os.path.dirname(local_path), exist_ok=True)
                     with open(local_path, "wb") as f:
                         f.write(file_bytes)
                 except Exception:
                     pass
-            except Exception as e:
-                logger.warning("Local QR generation fallback failed: %s", e)
-        else:
-            try:
-                from app.services.storage_service import download_from_firebase_storage
-
-                file_bytes = download_from_firebase_storage(rel_path)
-                if file_bytes:
-                    try:
-                        os.makedirs(os.path.dirname(local_path), exist_ok=True)
-                        with open(local_path, "wb") as f:
-                            f.write(file_bytes)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+        except Exception:
+            pass
 
     if not file_bytes:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found")
 
     mime_type, _ = mimetypes.guess_type(clean_fn)
-    if not mime_type:
-        mime_type = "image/png" if clean_fn.lower().endswith(".png") else "image/jpeg"
+    if not mime_type or mime_type not in ("image/png", "image/jpeg", "image/webp", "application/pdf"):
+        mime_type = "application/pdf" if ext == ".pdf" else "image/png" if ext == ".png" else "image/jpeg"
 
+    safe_fn = "".join(c for c in clean_fn if c.isalnum() or c in (".", "-", "_")) or "media"
     return Response(
         content=file_bytes,
         media_type=mime_type,
         headers={
-            "Cache-Control": "public, max-age=86400",
-            "Content-Disposition": f'inline; filename="{clean_fn}"',
+            "Cache-Control": "private, max-age=3600" if clean_cat == "certificates" else "public, max-age=86400",
+            "Content-Disposition": f'inline; filename="{safe_fn}"',
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -223,21 +247,15 @@ def health_check():
 
 
 @app.get("/api/health/email", tags=["Health"])
-def email_health_check(check_auth: bool = False):
+def email_health_check(
+    check_auth: bool = False,
+    current_user: User = Depends(require_role(RoleEnum.admin)),
+):
     smtp_configured = settings.is_smtp_configured
-    sender_addr = settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "noreply@eventsphere.edu"
-    pass_len = len(settings.SMTP_PASSWORD) if settings.SMTP_PASSWORD else 0
-
     res = {
         "provider": "smtp",
         "status": "configured" if smtp_configured else "credentials_required",
-        "sender_email": sender_addr,
-        "smtp_host": settings.SMTP_HOST,
-        "smtp_port": settings.SMTP_PORT,
-        "smtp_use_tls": settings.SMTP_USE_TLS,
         "smtp_configured": smtp_configured,
-        "password_length": pass_len,
-        "is_valid_app_password_format": pass_len == 16,
     }
     if check_auth:
         from app.services.email_service import test_smtp_connection
@@ -294,10 +312,11 @@ if _frontend_dist:
     async def serve_spa_frontend(request: Request, full_path: str):
         if full_path.startswith(("api/", "docs", "openapi.json", "uploads/")):
             raise HTTPException(status_code=404, detail="Not Found")
-        candidate = os.path.join(_frontend_dist, full_path)
-        if full_path and os.path.isfile(candidate):
+        dist_root = os.path.realpath(_frontend_dist)
+        candidate = os.path.realpath(os.path.join(dist_root, full_path))
+        if full_path and candidate.startswith(dist_root + os.sep) and os.path.isfile(candidate):
             return FileResponse(candidate)
-        index_html = os.path.join(_frontend_dist, "index.html")
+        index_html = os.path.join(dist_root, "index.html")
         if os.path.isfile(index_html):
             return FileResponse(index_html)
         raise HTTPException(status_code=404, detail="Not Found")

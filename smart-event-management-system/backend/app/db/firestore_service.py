@@ -233,15 +233,40 @@ def create_admin_user_atomic(
     is_email_verified: bool = True,
 ) -> Tuple[bool, str, Optional[User]]:
     """
-    Atomically ensures only one active Admin account can be created and finalized.
-    Prevents race conditions using a Firestore transaction check and system lock.
+    Atomically ensures only one active Admin account can be created and finalized
+    using a Firestore transaction on system/admin_meta.
     """
     db = get_firestore_db()
     lock_ref = db.collection("system").document("admin_meta")
+    clean_email = str(email).strip().lower()
 
-    # Pre-check
     if get_active_admin_count() > 0:
         return False, "An active Admin account already exists. Only one Admin account is permitted.", None
+
+    user_id = get_next_id("users")
+    now_utc = datetime.now(timezone.utc)
+    new_user = User(
+        id=user_id,
+        name=name.strip(),
+        email=clean_email,
+        hashed_password=hashed_password,
+        role=RoleEnum.admin,
+        registration_number=registration_number or admin_id,
+        admin_id=admin_id or registration_number,
+        phone=phone,
+        department=department,
+        semester=semester,
+        course=course,
+        designation=designation or "Institutional Administrator",
+        profile_picture=profile_picture,
+        is_email_verified=is_email_verified,
+        is_active=True,
+        approval_status="APPROVED",
+        created_at=now_utc,
+        updated_at=now_utc,
+    )
+    user_ref = db.collection("users").document(str(user_id))
+    email_ref = db.collection("user_emails").document(clean_email)
 
     @transactional
     def _create_admin_txn(txn: Transaction):
@@ -257,69 +282,23 @@ def create_admin_user_atomic(
                     if a_data.get("is_active") and not a_data.get("is_deleted") and st not in ("REMOVED", "DELETED"):
                         return False, "An active Admin account already exists. Only one Admin account is permitted.", None
 
-        if get_active_admin_count() > 0:
-            return False, "An active Admin account already exists. Only one Admin account is permitted.", None
-
-        new_user = create_user(
-            name=name,
-            email=email,
-            hashed_password=hashed_password,
-            role=RoleEnum.admin,
-            registration_number=registration_number or admin_id,
-            admin_id=admin_id or registration_number,
-            phone=phone,
-            department=department,
-            semester=semester,
-            course=course,
-            designation=designation or "Institutional Administrator",
-            profile_picture=profile_picture,
-            is_email_verified=is_email_verified,
-            is_active=True,
-            approval_status="APPROVED",
-        )
-
+        txn.set(user_ref, new_user.to_dict())
+        txn.set(email_ref, {"user_id": user_id, "created_at": now_utc})
         txn.set(lock_ref, {
             "is_occupied": True,
             "active_admin_id": new_user.id,
-            "active_admin_email": email,
-            "updated_at": datetime.now(timezone.utc),
+            "active_admin_email": clean_email,
+            "updated_at": now_utc,
         })
         return True, "Admin created successfully", new_user
 
-    try:
-        txn = db.transaction()
-        return _create_admin_txn(txn)
-    except Exception as e:
-        logger.error("Transaction during admin creation had error: %s. Using fallback.", e)
-        if get_active_admin_count() > 0:
-            return False, "An active Admin account already exists. Only one Admin account is permitted.", None
-        new_user = create_user(
-            name=name,
-            email=email,
-            hashed_password=hashed_password,
-            role=RoleEnum.admin,
-            registration_number=registration_number or admin_id,
-            admin_id=admin_id or registration_number,
-            phone=phone,
-            department=department,
-            semester=semester,
-            course=course,
-            designation=designation or "Institutional Administrator",
-            profile_picture=profile_picture,
-            is_email_verified=is_email_verified,
-            is_active=True,
-            approval_status="APPROVED",
-        )
-        try:
-            lock_ref.set({
-                "is_occupied": True,
-                "active_admin_id": new_user.id,
-                "active_admin_email": email,
-                "updated_at": datetime.now(timezone.utc),
-            })
-        except Exception:
-            pass
-        return True, "Admin created successfully", new_user
+    txn = db.transaction()
+    if isinstance(txn, Transaction):
+        ok, msg, created = _create_admin_txn(txn)
+        if ok:
+            invalidate_user_caches(user_id)
+        return ok, msg, created
+    return False, "Transaction required for admin creation", None
 
 
 def get_pending_students() -> List[User]:
@@ -613,15 +592,13 @@ def get_user_by_phone(phone: str) -> Optional[User]:
 
 def get_user_by_reg_no(reg_no: str) -> Optional[User]:
     db = get_firestore_db()
-    docs = db.collection("users").where("registration_number", "==", reg_no.strip().upper()).stream()
-    for doc in docs:
-        return User.from_dict(doc.to_dict())
-    # Case-insensitive fallback
-    all_users = db.collection("users").stream()
-    for doc in all_users:
-        data = doc.to_dict()
-        if (data.get("registration_number") or "").strip().upper() == reg_no.strip().upper():
-            return User.from_dict(data)
+    clean_reg = reg_no.strip()
+    if not clean_reg:
+        return None
+    for candidate in dict.fromkeys([clean_reg.upper(), clean_reg, clean_reg.lower()]):
+        docs = db.collection("users").where("registration_number", "==", candidate).limit(1).stream()
+        for doc in docs:
+            return User.from_dict(doc.to_dict())
     return None
 
 
@@ -695,21 +672,24 @@ def create_audit_log(
     user_role: Optional[str] = None,
     target_resource: Optional[str] = None,
     target_id: Optional[int] = None,
-    details: Optional[dict] = None,
+    entity_type: Optional[str] = None,
+    entity_id: Optional[int] = None,
+    details: Optional[object] = None,
     ip_address: Optional[str] = None,
 ) -> AuditLog:
     db = get_firestore_db()
     log_id = get_next_id("audit_logs")
+    resolved_entity_type = entity_type or target_resource
+    resolved_entity_id = entity_id if entity_id is not None else target_id
+    resolved_details = str(details) if details is not None else None
     log = AuditLog(
         id=log_id,
         user_id=user_id,
-        user_email=user_email,
-        user_role=user_role,
         action=action,
-        target_resource=target_resource,
-        target_id=target_id,
-        details=details or {},
+        entity_type=resolved_entity_type,
+        entity_id=resolved_entity_id,
         ip_address=ip_address,
+        details=resolved_details,
         created_at=datetime.now(timezone.utc),
     )
     db.collection("audit_logs").document(str(log_id)).set(log.to_dict())
@@ -722,17 +702,19 @@ def get_audit_logs(
     user_id: Optional[int] = None,
 ) -> List[AuditLog]:
     db = get_firestore_db()
+    safe_limit = min(max(1, int(limit)), 200)
     query = db.collection("audit_logs")
     if action:
         query = query.where("action", "==", action)
     if user_id:
         query = query.where("user_id", "==", user_id)
-    docs = query.stream()
+    scan_limit = min(500, max(100, safe_limit * 5))
+    docs = query.limit(scan_limit).stream()
     logs: List[AuditLog] = []
     for doc in docs:
         logs.append(AuditLog.from_dict(doc.to_dict()))
     logs.sort(key=lambda l: _safe_dt_sort_key(l.created_at), reverse=True)
-    return logs[:limit]
+    return logs[:safe_limit]
 
 
 # ============================================================
@@ -1005,26 +987,9 @@ def list_events(
 
     db = get_firestore_db()
 
-    # Pre-aggregate active registrations per event_id
-    active_counts = defaultdict(int)
-    try:
-        for reg_doc in db.collection("registrations").stream():
-            r_data = reg_doc.to_dict() or {}
-            st = str(r_data.get("status", "")).lower()
-            if st in SEAT_OCCUPYING_STATUSES:
-                ev_id = r_data.get("event_id")
-                if ev_id is not None:
-                    try:
-                        active_counts[int(ev_id)] += 1
-                        active_counts[str(ev_id)] += 1
-                    except (ValueError, TypeError):
-                        active_counts[str(ev_id)] += 1
-    except Exception as e:
-        logger.warning(f"Error streaming registrations in list_events: {e}")
-
     docs = []
     try:
-        docs = list(db.collection("events").stream())
+        docs = list(db.collection("events").limit(500).stream())
     except Exception as e:
         logger.error(f"Error streaming events in list_events: {e}")
     all_events: List[Event] = []
@@ -1034,9 +999,8 @@ def list_events(
         if not event:
             continue
 
-        # Set live authoritative available_seats (strictly bound: 0 <= available_seats <= total_seats)
-        active_regs = active_counts.get(event.id, active_counts.get(str(event.id), 0))
-        event.available_seats = max(0, min(event.total_seats, event.total_seats - active_regs))
+        # Clamp authoritative available_seats maintained transactionally on the event doc
+        event.available_seats = max(0, min(event.total_seats, int(event.available_seats or 0)))
 
         # Category filter
         if category and event.category.lower() != category.lower():
@@ -1090,26 +1054,12 @@ def get_all_events() -> List[Event]:
         return cached
 
     db = get_firestore_db()
-    active_counts = defaultdict(int)
-    for reg_doc in db.collection("registrations").stream():
-        r_data = reg_doc.to_dict() or {}
-        st = str(r_data.get("status", "")).lower()
-        if st in SEAT_OCCUPYING_STATUSES:
-            ev_id = r_data.get("event_id")
-            if ev_id is not None:
-                try:
-                    active_counts[int(ev_id)] += 1
-                    active_counts[str(ev_id)] += 1
-                except (ValueError, TypeError):
-                    active_counts[str(ev_id)] += 1
-
-    docs = db.collection("events").stream()
+    docs = db.collection("events").limit(500).stream()
     events = []
     for d in docs:
         ev = Event.from_dict(d.to_dict(), doc_id=d.id)
         if ev:
-            active_regs = active_counts.get(ev.id, active_counts.get(str(ev.id), 0))
-            ev.available_seats = max(0, min(ev.total_seats, ev.total_seats - active_regs))
+            ev.available_seats = max(0, min(ev.total_seats, int(ev.available_seats or 0)))
             events.append(ev)
     cache.set("all_events", events, ttl_seconds=15.0)
     return events
@@ -1121,7 +1071,7 @@ def get_all_users() -> List[User]:
         return cached
 
     db = get_firestore_db()
-    docs = db.collection("users").stream()
+    docs = db.collection("users").limit(2000).stream()
     users = []
     for d in docs:
         u = User.from_dict(d.to_dict())
@@ -1132,14 +1082,13 @@ def get_all_users() -> List[User]:
 
 
 def list_categories() -> List[str]:
-    db = get_firestore_db()
-    docs = db.collection("events").stream()
-    categories = set()
-    for doc in docs:
-        cat = doc.to_dict().get("category")
-        if cat:
-            categories.add(cat)
-    return sorted(list(categories))
+    cached = cache.get("event_categories")
+    if cached is not None:
+        return cached
+    categories = {ev.category for ev in get_all_events() if ev.category}
+    res = sorted(list(categories))
+    cache.set("event_categories", res, ttl_seconds=30.0)
+    return res
 
 
 def update_event(event_id: int, updates: dict) -> Optional[Event]:
@@ -1241,6 +1190,10 @@ def create_registration_atomic(
     student_id: int,
     ticket_code: str,
 ) -> Tuple[bool, str, Optional[Registration]]:
+    """
+    Atomically register a student for an event using a Firestore transaction.
+    Prevents seat overbooking and duplicate concurrent registrations.
+    """
     db = get_firestore_db()
     try:
         eid_int = int(event_id)
@@ -1251,15 +1204,7 @@ def create_registration_atomic(
     except (ValueError, TypeError):
         sid_int = student_id
 
-    event_ref = db.collection("events").document(str(eid_int))
-    event_snap = event_ref.get()
-    if not event_snap.exists:
-        return False, "Event not found", None
-
-    event_data = event_snap.to_dict() or {}
-    total_cap = int(event_data.get("total_seats", 0))
-
-    # Check for existing active registration for the student
+    # Legacy check for registrations created prior to deterministic lock docs
     existing_regs_map = {}
     for d in db.collection("registrations").where("event_id", "==", eid_int).where("student_id", "==", sid_int).stream():
         existing_regs_map[d.id] = d
@@ -1272,13 +1217,11 @@ def create_registration_atomic(
         if st in SEAT_OCCUPYING_STATUSES:
             return False, "You are already actively registered for this event", None
 
-    # Check live active registrations count
-    active_count = count_active_registrations_for_event(eid_int)
-    if active_count >= total_cap:
-        return False, "Event has reached maximum capacity", None
-
     reg_id = get_next_id("registrations")
+    event_ref = db.collection("events").document(str(eid_int))
+    lock_ref = db.collection("registration_locks").document(f"{eid_int}_{sid_int}")
     reg_ref = db.collection("registrations").document(str(reg_id))
+    now_utc = datetime.now(timezone.utc)
 
     new_reg = Registration(
         id=reg_id,
@@ -1286,19 +1229,47 @@ def create_registration_atomic(
         student_id=sid_int,
         ticket_code=ticket_code,
         status=RegistrationStatus.registered,
-        registered_at=datetime.now(timezone.utc),
+        registered_at=now_utc,
     )
-    reg_ref.set(new_reg.to_dict())
 
-    # Safely synchronize event available_seats
-    rem_seats = max(0, total_cap - (active_count + 1))
-    event_ref.update({
-        "available_seats": rem_seats,
-        "updated_at": datetime.now(timezone.utc),
-    })
+    @transactional
+    def _register_txn(txn: Transaction) -> Tuple[bool, str, Optional[Registration]]:
+        event_snap = event_ref.get(transaction=txn)
+        if not event_snap.exists:
+            return False, "Event not found", None
 
-    invalidate_registration_caches(event_id, student_id)
-    return True, "Registration successful", new_reg
+        lock_snap = lock_ref.get(transaction=txn)
+        if lock_snap.exists and (lock_snap.to_dict() or {}).get("active"):
+            return False, "You are already actively registered for this event", None
+
+        event_data = event_snap.to_dict() or {}
+        total_cap = int(event_data.get("total_seats", 0))
+        raw_avail = event_data.get("available_seats")
+        avail = min(total_cap, int(raw_avail)) if raw_avail is not None else total_cap
+        if avail <= 0:
+            return False, "Event has reached maximum capacity", None
+
+        txn.set(lock_ref, {
+            "active": True,
+            "registration_id": reg_id,
+            "event_id": eid_int,
+            "student_id": sid_int,
+            "updated_at": now_utc,
+        })
+        txn.set(reg_ref, new_reg.to_dict())
+        txn.update(event_ref, {
+            "available_seats": avail - 1,
+            "updated_at": now_utc,
+        })
+        return True, "Registration successful", new_reg
+
+    txn = db.transaction()
+    if isinstance(txn, Transaction):
+        ok, msg, created = _register_txn(txn)
+        if ok:
+            invalidate_registration_caches(event_id, student_id)
+        return ok, msg, created
+    return False, "Transaction required for event registration", None
 
 
 def update_registration_qr(registration_id: int, qr_code_path: str) -> Optional[Registration]:
@@ -1377,6 +1348,23 @@ def get_my_registrations(student_id: int) -> List[Registration]:
     return regs
 
 
+def get_registration_by_ticket_code(ticket_code: str) -> Optional[Registration]:
+    clean = (ticket_code or "").lstrip("#").strip()
+    if not clean:
+        return None
+    db = get_firestore_db()
+    for candidate in dict.fromkeys([clean, clean.upper(), clean.lower()]):
+        docs = list(db.collection("registrations").where("ticket_code", "==", candidate).limit(1).stream())
+        if docs:
+            data = docs[0].to_dict() or {}
+            if "id" not in data or data["id"] is None:
+                data["id"] = int(docs[0].id) if str(docs[0].id).isdigit() else docs[0].id
+            return Registration.from_dict(data)
+    if clean.upper().startswith("REG-") and clean[4:].isdigit():
+        return get_registration_by_id(int(clean[4:]))
+    return None
+
+
 def get_event_registrations(
     event_id: int,
     search: Optional[str] = None,
@@ -1400,6 +1388,7 @@ def get_event_registrations(
 
     regs: List[Registration] = []
     event = get_event_by_id(eid_int)
+    student_cache = {}
     for doc in docs:
         reg_data = doc.to_dict() or {}
         if "id" not in reg_data or reg_data["id"] is None:
@@ -1408,7 +1397,9 @@ def get_event_registrations(
             except Exception:
                 reg_data["id"] = doc.id
         sid = reg_data.get("student_id")
-        student = get_user_by_id(sid)
+        if sid not in student_cache:
+            student_cache[sid] = get_user_by_id(sid)
+        student = student_cache[sid]
         regs.append(Registration.from_dict(reg_data, event=event, student=student))
 
     # Apply branch filter
@@ -1492,11 +1483,14 @@ def get_event_branch_stats(event_id: int) -> dict:
     cancelled_registrations = 0
     attended_registrations = 0
 
+    student_cache = {}
     for doc in doc_map.values():
         reg_data = doc.to_dict() or {}
         st = str(reg_data.get("status", "registered")).strip().lower()
         sid = reg_data.get("student_id")
-        student = get_user_by_id(sid) if sid is not None else None
+        if sid not in student_cache:
+            student_cache[sid] = get_user_by_id(sid) if sid is not None else None
+        student = student_cache[sid]
         branch_name = (student.department.strip() if student and student.department else "General").upper()
 
         total_registrations += 1
@@ -1557,45 +1551,64 @@ def reassign_registration_seat(registration_id: int, new_seat_number: str) -> Tu
 def cancel_registration_by_student(registration_id: int, student_id: int) -> Tuple[bool, str]:
     db = get_firestore_db()
     reg_ref = db.collection("registrations").document(str(registration_id))
-    reg_snap = reg_ref.get()
-    if not reg_snap.exists:
-        return False, "Registration not found"
+    now_utc = datetime.now(timezone.utc)
 
-    reg_data = reg_snap.to_dict() or {}
     try:
-        reg_sid = int(reg_data.get("student_id"))
         check_sid = int(student_id)
     except (ValueError, TypeError):
-        reg_sid = reg_data.get("student_id")
         check_sid = student_id
 
-    if reg_sid != check_sid:
+    reg_preview = reg_ref.get()
+    if not reg_preview.exists:
         return False, "Registration not found"
+    preview_data = reg_preview.to_dict() or {}
+    eid = preview_data.get("event_id")
+    event_ref = db.collection("events").document(str(eid)) if eid is not None else None
+    lock_ref = db.collection("registration_locks").document(f"{eid}_{check_sid}") if eid is not None else None
 
-    curr_status = str(reg_data.get("status", "")).strip().lower()
-    if curr_status == "cancelled" or curr_status == RegistrationStatus.cancelled.value:
-        return False, "Registration already cancelled"
+    @transactional
+    def _cancel_txn(txn: Transaction) -> Tuple[bool, str]:
+        reg_snap = reg_ref.get(transaction=txn)
+        if not reg_snap.exists:
+            return False, "Registration not found"
+        reg_data = reg_snap.to_dict() or {}
+        try:
+            reg_sid = int(reg_data.get("student_id"))
+        except (ValueError, TypeError):
+            reg_sid = reg_data.get("student_id")
+        if reg_sid != check_sid:
+            return False, "Registration not found"
 
-    # Cancel registration
-    reg_ref.update({
-        "status": RegistrationStatus.cancelled.value,
-        "cancelled_at": datetime.now(timezone.utc),
-        "updated_at": datetime.now(timezone.utc),
-    })
+        curr_status = str(reg_data.get("status", "")).strip().lower()
+        if curr_status == "cancelled" or curr_status == RegistrationStatus.cancelled.value:
+            return False, "Registration already cancelled"
 
-    # Synchronize event available_seats based on live active count
-    eid = reg_data.get("event_id")
-    if eid is not None:
-        event = get_event_by_id(eid)
-        if event:
-            active_count = count_active_registrations_for_event(eid)
-            db.collection("events").document(str(event.id)).update({
-                "available_seats": max(0, event.total_seats - active_count),
-                "updated_at": datetime.now(timezone.utc),
+        ev_snap = event_ref.get(transaction=txn) if event_ref is not None else None
+
+        txn.update(reg_ref, {
+            "status": RegistrationStatus.cancelled.value,
+            "cancelled_at": now_utc,
+            "updated_at": now_utc,
+        })
+        if lock_ref is not None:
+            txn.set(lock_ref, {"active": False, "updated_at": now_utc}, merge=True)
+        if ev_snap is not None and ev_snap.exists and curr_status in SEAT_OCCUPYING_STATUSES:
+            ev_data = ev_snap.to_dict() or {}
+            total_cap = int(ev_data.get("total_seats", 0))
+            curr_avail = int(ev_data.get("available_seats", 0))
+            txn.update(event_ref, {
+                "available_seats": min(total_cap, curr_avail + 1),
+                "updated_at": now_utc,
             })
+        return True, "Registration cancelled successfully"
 
-    invalidate_registration_caches(eid, student_id)
-    return True, "Registration cancelled successfully"
+    txn = db.transaction()
+    if isinstance(txn, Transaction):
+        ok, msg = _cancel_txn(txn)
+        if ok:
+            invalidate_registration_caches(eid, student_id)
+        return ok, msg
+    return False, "Transaction required for cancellation"
 
 
 def update_registration_status(
@@ -1606,61 +1619,82 @@ def update_registration_status(
 ) -> Tuple[Optional[Registration], bool, Optional[Event], Optional[User]]:
     db = get_firestore_db()
     reg_ref = db.collection("registrations").document(str(registration_id))
-    reg_snap = reg_ref.get()
-    if not reg_snap.exists:
+    reg_preview = reg_ref.get()
+    if not reg_preview.exists:
         return None, False, None, None
 
-    reg_data = reg_snap.to_dict() or {}
-    old_status = str(reg_data.get("status", "")).strip().lower()
+    preview_data = reg_preview.to_dict() or {}
+    eid = preview_data.get("event_id")
+    sid = preview_data.get("student_id")
+    event_ref = db.collection("events").document(str(eid)) if eid is not None else None
+    lock_ref = db.collection("registration_locks").document(f"{eid}_{sid}") if (eid is not None and sid is not None) else None
     clean_new_status = str(new_status).strip().lower()
-    status_changed = (old_status != clean_new_status)
-    is_cancelling = (clean_new_status == "cancelled" and old_status != "cancelled")
-    is_approving = (clean_new_status == "approved" and old_status != "approved")
-    is_rejecting = (clean_new_status == "rejected" and old_status != "rejected")
+    now_utc = datetime.now(timezone.utc)
 
-    updates = {
-        "status": clean_new_status,
-        "updated_at": datetime.now(timezone.utc),
-    }
+    @transactional
+    def _status_txn(txn: Transaction):
+        reg_snap = reg_ref.get(transaction=txn)
+        if not reg_snap.exists:
+            return None, False, False, False, False, ""
+        reg_data = reg_snap.to_dict() or {}
+        old_status = str(reg_data.get("status", "")).strip().lower()
+        status_changed = (old_status != clean_new_status)
+        is_cancelling = (clean_new_status == "cancelled" and old_status != "cancelled")
+        is_approving = (clean_new_status == "approved" and old_status != "approved")
+        is_rejecting = (clean_new_status == "rejected" and old_status != "rejected")
 
-    eid = reg_data.get("event_id")
+        ev_snap = event_ref.get(transaction=txn) if event_ref is not None else None
+
+        updates = {"status": clean_new_status, "updated_at": now_utc}
+        if clean_new_status == "approved":
+            updates["approved_at"] = now_utc
+            if action_by_user_id:
+                updates["approved_by"] = action_by_user_id
+            if action_by_user_name:
+                updates["approved_by_name"] = action_by_user_name
+        elif clean_new_status == "rejected":
+            updates["rejected_at"] = now_utc
+            if action_by_user_id:
+                updates["rejected_by"] = action_by_user_id
+            if action_by_user_name:
+                updates["rejected_by_name"] = action_by_user_name
+        elif clean_new_status == "cancelled":
+            updates["cancelled_at"] = now_utc
+            if action_by_user_id:
+                updates["cancelled_by"] = action_by_user_id
+            if action_by_user_name:
+                updates["cancelled_by_name"] = action_by_user_name
+
+        was_occupying = old_status in SEAT_OCCUPYING_STATUSES
+        will_occupy = clean_new_status in SEAT_OCCUPYING_STATUSES
+        if ev_snap is not None and ev_snap.exists and was_occupying != will_occupy:
+            ev_data = ev_snap.to_dict() or {}
+            total_cap = int(ev_data.get("total_seats", 0))
+            curr_avail = int(ev_data.get("available_seats", total_cap))
+            if was_occupying and not will_occupy:
+                txn.update(event_ref, {"available_seats": min(total_cap, curr_avail + 1), "updated_at": now_utc})
+            elif not was_occupying and will_occupy:
+                if curr_avail <= 0:
+                    raise ValueError("Event has reached maximum capacity")
+                txn.update(event_ref, {"available_seats": curr_avail - 1, "updated_at": now_utc})
+
+        txn.update(reg_ref, updates)
+        if lock_ref is not None:
+            txn.set(lock_ref, {"active": bool(will_occupy), "updated_at": now_utc}, merge=True)
+
+        return True, status_changed, is_approving, is_rejecting, is_cancelling, old_status
+
+    txn = db.transaction()
+    if not isinstance(txn, Transaction):
+        return None, False, None, None
+
+    ok, status_changed, is_approving, is_rejecting, is_cancelling, old_status = _status_txn(txn)
+    if not ok:
+        return None, False, None, None
+
+    invalidate_registration_caches(eid, sid)
     event = get_event_by_id(eid) if eid is not None else None
-
-    if clean_new_status == "approved":
-        updates["approved_at"] = datetime.now(timezone.utc)
-        if action_by_user_id:
-            updates["approved_by"] = action_by_user_id
-        if action_by_user_name:
-            updates["approved_by_name"] = action_by_user_name
-
-    elif clean_new_status == "rejected":
-        updates["rejected_at"] = datetime.now(timezone.utc)
-        if action_by_user_id:
-            updates["rejected_by"] = action_by_user_id
-        if action_by_user_name:
-            updates["rejected_by_name"] = action_by_user_name
-
-    elif clean_new_status == "cancelled":
-        updates["cancelled_at"] = datetime.now(timezone.utc)
-        if action_by_user_id:
-            updates["cancelled_by"] = action_by_user_id
-        if action_by_user_name:
-            updates["cancelled_by_name"] = action_by_user_name
-
-    reg_ref.update(updates)
-
-    student = get_user_by_id(reg_data.get("student_id"))
-
-    if event:
-        active_count = count_active_registrations_for_event(event.id)
-        rem_seats = max(0, event.total_seats - active_count)
-        db.collection("events").document(str(event.id)).update({
-            "available_seats": rem_seats,
-            "updated_at": datetime.now(timezone.utc),
-        })
-        event.available_seats = rem_seats
-
-    invalidate_registration_caches(reg_data.get("event_id"), reg_data.get("student_id"))
+    student = get_user_by_id(sid)
     updated_reg = get_registration_by_id(registration_id)
     if updated_reg:
         updated_reg.status_changed = status_changed
@@ -2573,10 +2607,13 @@ def create_team_registration(
         )
 
     needed_seats = len(resolved_members)
-    if event.available_seats < needed_seats:
-        return False, f"This event has reached its maximum capacity (needed {needed_seats}, available {event.available_seats}).", None
-
     team_id = get_next_id("teams")
+    reg_ids = [get_next_id("registrations") for _ in resolved_members]
+    now_utc = datetime.now(timezone.utc)
+
+    from app.utils.qr_utils import generate_ticket_code, generate_qr_code
+    import hashlib
+
     team = Team(
         id=team_id,
         event_id=event_id,
@@ -2586,21 +2623,17 @@ def create_team_registration(
         leader_reg_no=leader_user.registration_number or "",
         members=resolved_members,
         status=TeamStatus.registered,
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
+        created_at=now_utc,
+        updated_at=now_utc,
         event_title=event.title,
     )
-    db.collection("teams").document(str(team_id)).set(team.to_dict())
 
-    # Create registrations for all team members
-    from app.utils.qr_utils import generate_ticket_code, generate_qr_code
-
+    member_regs: List[Tuple[int, TeamMember, Registration]] = []
     for idx, m in enumerate(resolved_members):
-        reg_id = get_next_id("registrations")
+        reg_id = reg_ids[idx]
         ticket_code = generate_ticket_code()
         qr_payload = f"TICKET:{ticket_code}|EVENT:{event_id}|STUDENT:{m.student_id}|TEAM:{team_id}"
         qr_path = generate_qr_code(qr_payload)
-
         reg = Registration(
             id=reg_id,
             event_id=event_id,
@@ -2608,27 +2641,75 @@ def create_team_registration(
             ticket_code=ticket_code,
             status=RegistrationStatus.registered,
             qr_code_path=qr_path,
-            registered_at=datetime.now(timezone.utc),
+            registered_at=now_utc,
             team_id=team_id,
             team_name=clean_team_name,
             team_role=m.role,
         )
-        db.collection("registrations").document(str(reg_id)).set(reg.to_dict())
+        member_regs.append((reg_id, m, reg))
 
-        # Send notification to member
+    event_ref = db.collection("events").document(str(event_id))
+    team_ref = db.collection("teams").document(str(team_id))
+    name_hash = hashlib.sha256(f"{event_id}:{clean_team_name.lower()}".encode("utf-8")).hexdigest()[:32]
+    team_name_lock_ref = db.collection("team_name_locks").document(name_hash)
+    member_lock_refs = [
+        (m.student_id, db.collection("registration_locks").document(f"{event_id}_{m.student_id}"))
+        for m in resolved_members
+    ]
+
+    @transactional
+    def _team_register_txn(txn: Transaction) -> Tuple[bool, str]:
+        event_snap = event_ref.get(transaction=txn)
+        if not event_snap.exists:
+            return False, "Event not found."
+        name_lock_snap = team_name_lock_ref.get(transaction=txn)
+        if name_lock_snap.exists and (name_lock_snap.to_dict() or {}).get("active"):
+            return False, "A team with this name already exists for this event."
+
+        lock_snaps = [(sid, lref, lref.get(transaction=txn)) for sid, lref in member_lock_refs]
+        for sid, _lref, lsnap in lock_snaps:
+            if lsnap.exists and (lsnap.to_dict() or {}).get("active"):
+                return False, f"Student ID {sid} is already actively registered for this event."
+
+        ev_data = event_snap.to_dict() or {}
+        total_cap = int(ev_data.get("total_seats", 0))
+        raw_avail = ev_data.get("available_seats")
+        avail = min(total_cap, int(raw_avail)) if raw_avail is not None else total_cap
+        if avail < needed_seats:
+            return False, f"This event has reached its maximum capacity (needed {needed_seats}, available {avail})."
+
+        txn.set(team_name_lock_ref, {"active": True, "team_id": team_id, "event_id": event_id, "updated_at": now_utc})
+        txn.set(team_ref, team.to_dict())
+        for reg_id, m, reg in member_regs:
+            lref = db.collection("registration_locks").document(f"{event_id}_{m.student_id}")
+            txn.set(lref, {
+                "active": True,
+                "registration_id": reg_id,
+                "event_id": event_id,
+                "student_id": m.student_id,
+                "team_id": team_id,
+                "updated_at": now_utc,
+            })
+            txn.set(db.collection("registrations").document(str(reg_id)), reg.to_dict())
+        txn.update(event_ref, {"available_seats": avail - needed_seats, "updated_at": now_utc})
+        return True, "Team registered successfully"
+
+    txn = db.transaction()
+    if not isinstance(txn, Transaction):
+        return False, "Transaction required for team registration", None
+
+    ok, msg = _team_register_txn(txn)
+    if not ok:
+        return False, msg, None
+
+    for _, m, _ in member_regs:
         create_notification(
             user_id=m.student_id,
             title="Team Registration",
             message=f"You are registered as a team member of '{clean_team_name}' for '{event.title}'.",
             type=NotificationType.registration_approved,
         )
-
-    # Decrement available seats on event
-    event_ref = db.collection("events").document(str(event_id))
-    event_ref.update({
-        "available_seats": max(0, event.available_seats - needed_seats),
-        "updated_at": datetime.now(timezone.utc),
-    })
+        invalidate_registration_caches(event_id, m.student_id)
 
     return True, "Team registered successfully", team
 
@@ -2647,7 +2728,7 @@ def get_event_teams(event_id: int) -> List[Team]:
 
 def get_my_teams(student_id: int) -> List[Team]:
     db = get_firestore_db()
-    docs = db.collection("teams").stream()
+    docs = db.collection("teams").limit(500).stream()
     my_teams = []
     for d in docs:
         t_data = d.to_dict()
@@ -2676,28 +2757,7 @@ def get_team_by_id(team_id: int) -> Optional[Team]:
 # AUDIT LOGS
 # ============================================================
 
-def create_audit_log(
-    user_id: Optional[int],
-    action: str,
-    entity_type: Optional[str] = None,
-    entity_id: Optional[int] = None,
-    ip_address: Optional[str] = None,
-    details: Optional[str] = None,
-) -> AuditLog:
-    db = get_firestore_db()
-    log_id = get_next_id("audit_logs")
-    log = AuditLog(
-        id=log_id,
-        user_id=user_id,
-        action=action,
-        entity_type=entity_type,
-        entity_id=entity_id,
-        ip_address=ip_address,
-        details=details,
-        created_at=datetime.now(timezone.utc),
-    )
-    db.collection("audit_logs").document(str(log_id)).set(log.to_dict())
-    return log
+# Audit logs helper is defined above (unified create_audit_log).
 
 
 # ============================================================
@@ -2851,9 +2911,6 @@ def get_faculty_analytics(faculty_id: int) -> dict:
         return cached
 
     events = get_events_by_organizer(faculty_id)
-    if not events:
-        events = get_all_events()
-
     event_ids = {e.id: e for e in events}
     db = get_firestore_db()
 
@@ -2916,31 +2973,51 @@ def get_faculty_analytics(faculty_id: int) -> dict:
 
     total_certificates_issued = len(get_certificates_by_faculty(faculty_id))
     monthly_list = [{"month": k, "count": v} for k, v in sorted(monthly.items())]
-    avg_att_rate = round((total_attended / max(1, total_registrations)) * 100, 1) if total_registrations > 0 else 85.0
+    avg_att_rate = round((total_attended / max(1, total_registrations)) * 100, 1) if total_registrations > 0 else 0.0
 
-    # Attendance Funnel
-    total_views = total_registrations * 3 + len(events) * 45
+    # Attendance Funnel (strictly derived from real counts)
     attendance_funnel = {
-        "views": total_views,
+        "views": total_registrations,
         "registrations": total_registrations,
-        "confirmed": int(total_registrations * 0.95),
+        "confirmed": total_registrations,
         "checked_in": total_attended,
-        "completed": int(total_attended * 0.92),
+        "completed": total_attended,
     }
 
-    # Feedback sentiment
+    # Feedback sentiment computed from real feedback records for organizer's events
+    all_ratings = []
+    pos_count = 0
+    neu_count = 0
+    neg_count = 0
+    for e in events:
+        try:
+            fb_docs = db.collection("feedbacks").where("event_id", "==", int(e.id)).stream()
+            for fb_d in fb_docs:
+                rating_val = int((fb_d.to_dict() or {}).get("rating") or 0)
+                if rating_val > 0:
+                    all_ratings.append(rating_val)
+                    if rating_val >= 4:
+                        pos_count += 1
+                    elif rating_val == 3:
+                        neu_count += 1
+                    else:
+                        neg_count += 1
+        except Exception:
+            pass
+    total_reviews = len(all_ratings)
+    avg_rating = round(sum(all_ratings) / total_reviews, 2) if total_reviews > 0 else 0.0
     feedback_insights = {
-        "average_rating": 4.8,
-        "total_reviews": max(12, total_attended),
-        "positive": 88,
-        "neutral": 9,
-        "negative": 3,
+        "average_rating": avg_rating,
+        "total_reviews": total_reviews,
+        "positive": round((pos_count / total_reviews) * 100) if total_reviews > 0 else 0,
+        "neutral": round((neu_count / total_reviews) * 100) if total_reviews > 0 else 0,
+        "negative": round((neg_count / total_reviews) * 100) if total_reviews > 0 else 0,
     }
 
-    # Faculty Activity logs
+    # Faculty Activity logs scoped to organizer
     faculty_activity = []
     try:
-        hist_docs = db.collection("event_edit_history").limit(10).stream()
+        hist_docs = db.collection("event_edit_history").where("faculty_id", "==", int(faculty_id)).limit(10).stream()
         for h in hist_docs:
             h_data = h.to_dict()
             faculty_activity.append({
@@ -2959,7 +3036,7 @@ def get_faculty_analytics(faculty_id: int) -> dict:
         "total_attendance": total_attended,
         "total_certificates_issued": total_certificates_issued,
         "average_attendance_rate": avg_att_rate,
-        "average_rating": 4.8,
+        "average_rating": avg_rating,
         "monthly_event_creation": monthly_list,
         "top_events_by_registration": top_events[:5],
         "event_performance": event_performance[:8],
@@ -3301,23 +3378,12 @@ def confirm_attendance_atomic(
         })
         return True, "Attendance confirmed"
 
-    try:
-        txn = db.transaction()
-        if isinstance(txn, Transaction) and not isinstance(txn, MagicMock):
-            ok, msg = _confirm_txn(txn)
-            if not ok:
-                return False, msg, None, None, None
-    except Exception as e:
-        logger.debug(f"Transactional attendance fallback: {e}")
-        curr = reg_ref.get().to_dict()
-        if curr.get("status") in ("attended", "completed") or curr.get("checked_in_at"):
-            return False, "Attendance already confirmed.", None, None, None
-        reg_ref.update({
-            "status": RegistrationStatus.attended.value,
-            "checked_in_at": now_utc,
-            "checked_in_by": vol_name,
-            "checked_in_by_id": volunteer_user.id,
-        })
+    txn = db.transaction()
+    if not isinstance(txn, Transaction):
+        return False, "Transaction required for attendance confirmation", None, None, None
+    ok, msg = _confirm_txn(txn)
+    if not ok:
+        return False, msg, None, None, None
 
     # Log into volunteer_scans collection for volunteer dashboard history
     scan_id = get_next_id("volunteer_scans")

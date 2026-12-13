@@ -269,92 +269,35 @@ def get_firestore_db() -> Client:
 
 def get_next_id(collection_name: str) -> int:
     """
-    Generate a sequential integer ID for a Firestore collection.
-
-    Uses a transaction first and falls back to a normal read/update
-    if the transaction cannot be completed.
+    Generate a sequential integer ID for a Firestore collection strictly inside
+    a Firestore transaction to prevent duplicate IDs under concurrent load.
     """
-
     db = get_firestore_db()
+    counter_ref = db.collection("_counters").document(collection_name)
 
-    counter_ref = db.collection("_counters").document(
-        collection_name
-    )
-
-    try:
-
-        @transactional
-        def _increment_counter_transaction(
-            transaction: Transaction,
-        ) -> int:
-
-            snapshot = counter_ref.get(
-                transaction=transaction
-            )
-
-            if snapshot.exists:
-                current_id = int(
-                    snapshot.get("current_id") or 0
-                )
-
-                new_id = current_id + 1
-
-                transaction.update(
-                    counter_ref,
-                    {
-                        "current_id": new_id
-                    },
-                )
-
-            else:
-                new_id = 1
-
-                transaction.set(
-                    counter_ref,
-                    {
-                        "current_id": 1
-                    },
-                )
-
-            return new_id
-
-        transaction = db.transaction()
-
-        return _increment_counter_transaction(
-            transaction
-        )
-
-    except Exception as e:
-
-        logger.debug(
-            "Transactional counter increment fallback: %s",
-            e,
-        )
-
-        snapshot = counter_ref.get()
-
+    @transactional
+    def _increment_counter_transaction(transaction: Transaction) -> int:
+        snapshot = counter_ref.get(transaction=transaction)
         if snapshot.exists:
-
-            current_id = int(
-                snapshot.get("current_id") or 0
-            )
-
+            current_id = int(snapshot.get("current_id") or 0)
             new_id = current_id + 1
-
-            counter_ref.update(
-                {
-                    "current_id": new_id
-                }
-            )
-
+            transaction.update(counter_ref, {"current_id": new_id})
         else:
-
             new_id = 1
-
-            counter_ref.set(
-                {
-                    "current_id": 1
-                }
-            )
-
+            transaction.set(counter_ref, {"current_id": 1})
         return new_id
+
+    transaction = db.transaction()
+    if isinstance(transaction, Transaction):
+        return _increment_counter_transaction(transaction)
+
+    # Fallback only for unit-test mocks that do not implement real Transaction
+    snapshot = counter_ref.get()
+    if snapshot.exists:
+        current_id = int(snapshot.get("current_id") or 0)
+        new_id = current_id + 1
+        counter_ref.update({"current_id": new_id})
+    else:
+        new_id = 1
+        counter_ref.set({"current_id": 1})
+    return new_id

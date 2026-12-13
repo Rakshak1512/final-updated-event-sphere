@@ -19,16 +19,31 @@ from app.services.storage_service import (
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_DOCUMENT_EXTENSIONS = {".pdf"}
+ALLOWED_CERTIFICATE_EXTENSIONS = ALLOWED_DOCUMENT_EXTENSIONS | ALLOWED_IMAGE_EXTENSIONS
 
 CATEGORY_FOLDERS = {
     "profile_pictures": ALLOWED_IMAGE_EXTENSIONS,
     "event_posters": ALLOWED_IMAGE_EXTENSIONS,
-    "certificates": ALLOWED_DOCUMENT_EXTENSIONS,
+    "certificates": ALLOWED_CERTIFICATE_EXTENSIONS,
 }
 
 
 def _get_extension(filename: str) -> str:
     return os.path.splitext(filename)[1].lower()
+
+
+def _has_valid_magic_bytes(ext: str, contents: bytes) -> bool:
+    if not contents:
+        return False
+    if ext == ".pdf":
+        return contents.startswith(b"%PDF-")
+    if ext == ".png":
+        return contents.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return contents.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return len(contents) >= 12 and contents[:4] == b"RIFF" and contents[8:12] == b"WEBP"
+    return False
 
 
 async def save_upload(file: UploadFile, category: str) -> str:
@@ -43,12 +58,17 @@ async def save_upload(file: UploadFile, category: str) -> str:
             detail=f"Invalid file type. Allowed: {', '.join(sorted(allowed_extensions))}",
         )
 
-    contents = await file.read()
     max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    contents = await file.read(max_bytes + 1)
     if len(contents) > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"File too large. Max size is {settings.MAX_UPLOAD_SIZE_MB}MB",
+        )
+    if not _has_valid_magic_bytes(ext, contents):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file contents do not match its file extension.",
         )
 
     folder = os.path.join(settings.upload_dir_abs, category)

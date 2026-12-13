@@ -20,17 +20,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=3" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=3" />
     <title>EventSphere — Campus Event Management Platform</title>
-    <script>
-      (function() {
-        try {
-          var saved = localStorage.getItem('sems-theme');
-          var theme = saved || 'dark';
-          document.documentElement.setAttribute('data-theme', theme);
-        } catch (e) {
-          document.documentElement.setAttribute('data-theme', 'dark');
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Poppins:wght@500;600;700;800&display=swap"

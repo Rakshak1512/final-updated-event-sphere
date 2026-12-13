@@ -1,6 +1,6 @@
 import logging
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.db import firestore_service as db_service
@@ -38,7 +38,7 @@ reports_root_router = APIRouter(tags=["Reports PDF"])
 
 
 class RejectionPayload(BaseModel):
-    reason: Optional[str] = None
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 # ============================================================

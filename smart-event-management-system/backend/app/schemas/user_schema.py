@@ -60,7 +60,7 @@ class UserCreate(BaseModel):
 
 class UserLogin(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., min_length=1, max_length=128)
     role: RoleEnum
     remember_me: bool = False
 
@@ -136,9 +136,9 @@ class UserUpdate(BaseModel):
 
 
 class ChangePassword(BaseModel):
-    current_password: str
+    current_password: str = Field(..., min_length=1, max_length=128)
     new_password: str = Field(..., min_length=8, max_length=128)
-    confirm_new_password: str
+    confirm_new_password: str = Field(..., min_length=8, max_length=128)
 
     @field_validator("new_password")
     @classmethod
@@ -155,7 +155,7 @@ class ChangePassword(BaseModel):
 
 class EmailUpdateRequest(BaseModel):
     new_email: EmailStr
-    password: str
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class Token(BaseModel):
@@ -166,12 +166,12 @@ class Token(BaseModel):
 
 
 class TokenRefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(..., min_length=10, max_length=2048)
 
 
 class VerifyEmailRequest(BaseModel):
     email: EmailStr
-    otp_code: str
+    otp_code: str = Field(..., min_length=4, max_length=10)
 
 
 class ResendOtpRequest(BaseModel):
@@ -184,14 +184,14 @@ class ForgotPasswordRequest(BaseModel):
 
 class VerifyResetOtpRequest(BaseModel):
     email: EmailStr
-    otp_code: str
+    otp_code: str = Field(..., min_length=4, max_length=10)
 
 
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
-    otp_code: str
+    otp_code: str = Field(..., min_length=4, max_length=10)
     new_password: str = Field(..., min_length=8, max_length=128)
-    confirm_new_password: str
+    confirm_new_password: str = Field(..., min_length=8, max_length=128)
 
     @field_validator("new_password")
     @classmethod

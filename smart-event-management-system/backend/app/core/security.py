@@ -6,7 +6,8 @@ import string
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import InvalidTokenError as JWTError
 import bcrypt
 if not hasattr(bcrypt, "__about__"):
     class About:

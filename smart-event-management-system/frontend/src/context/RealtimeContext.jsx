@@ -30,6 +30,11 @@ export function RealtimeProvider({ children }) {
         wsUrl = `${protocol}//${window.location.host}/api/ws`;
       }
 
+      const token = typeof window !== "undefined" ? localStorage.getItem("sems-access-token") : null;
+      if (token) {
+        wsUrl += `${wsUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+      }
+
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

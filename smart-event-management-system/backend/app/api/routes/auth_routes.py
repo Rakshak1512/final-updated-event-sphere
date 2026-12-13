@@ -7,6 +7,7 @@ from firebase_admin import auth as firebase_auth_admin
 
 from app.core.config import settings
 from app.core.firebase_auth import verify_firebase_id_token
+from app.core.rate_limit import rate_limit_dep
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -51,49 +52,12 @@ from app.services.email_service import (
 logger = logging.getLogger("app.auth")
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
-TEST_USER_ACCOUNTS = {
-    "student@test.com": {
-        "name": "Alex Johnson (Demo Student)",
-        "role": "student",
-        "registration_number": "STU-2024-001",
-        "department": "Computer Science",
-        "semester": "6",
-        "admin_id": None,
-        "default_password": "Student@12345",
-    },
-    "faculty@test.com": {
-        "name": "Dr. Sarah Mitchell (Demo Faculty)",
-        "role": "faculty",
-        "registration_number": None,
-        "department": "Computer Science",
-        "semester": None,
-        "admin_id": None,
-        "default_password": "Faculty@12345",
-    },
-    "volunteer@test.com": {
-        "name": "Jordan Lee (Demo Volunteer)",
-        "role": "volunteer",
-        "registration_number": None,
-        "department": "Information Technology",
-        "semester": None,
-        "admin_id": None,
-        "default_password": "Volunteer@12345",
-    },
-    "admin@test.com": {
-        "name": "System Administrator (Demo Admin)",
-        "role": "admin",
-        "registration_number": "ADM-001",
-        "department": "Administration",
-        "semester": None,
-        "admin_id": "ADM-001",
-        "default_password": "Admin@12345",
-    },
-}
-
 
 @router.get("/admin-availability", response_model=AdminAvailabilityOut)
 def get_admin_availability():
     """Returns whether creation of an Admin account is currently available or occupied."""
+    if not getattr(settings, "ALLOW_ADMIN_REGISTRATION", False):
+        return AdminAvailabilityOut(available=False, active_admin_count=db_service.get_active_admin_count())
     avail = db_service.is_admin_registration_available()
     cnt = db_service.get_active_admin_count()
     return AdminAvailabilityOut(available=avail, active_admin_count=cnt)
@@ -114,7 +78,7 @@ def _log(user_id, action: str, request: Request, details: str = None):
         pass
 
 
-@router.post("/firebase/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+@router.post("/firebase/register", response_model=UserOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit_dep("auth_register", 10, 60))])
 def firebase_register(payload: FirebaseRegisterRequest, request: Request):
     """
     Secure Firebase registration profile synchronization.
@@ -159,12 +123,8 @@ def firebase_register(payload: FirebaseRegisterRequest, request: Request):
 
     try:
         role_lower = role_str.lower()
-        if role_lower in ("student", "faculty", "volunteer"):
-            init_active = False
-            init_status = "PENDING"
-        else:
-            init_active = True
-            init_status = "APPROVED"
+        init_active = False
+        init_status = "PENDING"
 
         user = db_service.create_user(
             name=payload.name.strip(),
@@ -203,7 +163,7 @@ def firebase_register(payload: FirebaseRegisterRequest, request: Request):
         raise HTTPException(status_code=500, detail="Unable to create your EventSphere profile")
 
 
-@router.post("/firebase/prepare-password-reset")
+@router.post("/firebase/prepare-password-reset", dependencies=[Depends(rate_limit_dep("auth_pwd_reset", 5, 60))])
 def prepare_firebase_password_reset(payload: FirebasePasswordResetPrepareRequest):
     """Provision a Firebase password account for a legacy EventSphere user before reset."""
     clean_email = payload.email.strip().lower()
@@ -223,14 +183,14 @@ def prepare_firebase_password_reset(payload: FirebasePasswordResetPrepareRequest
                 email_verified=bool(user.is_email_verified),
                 display_name=user.name,
             )
-        return {"ready": True, "firebase_user_exists": True}
+        return {"ready": True}
     except Exception as e:
         logger.warning("Firebase reset preparation failed for %s: %s", _mask_email(clean_email), e)
         # Keep the response generic; the frontend will show the standard reset message.
         return {"ready": True}
 
 
-@router.post("/firebase/session", response_model=Token)
+@router.post("/firebase/session", response_model=Token, dependencies=[Depends(rate_limit_dep("auth_login", 15, 60))])
 def firebase_session(payload: FirebaseSessionRequest, request: Request):
     """Exchange a verified Firebase ID token for the EventSphere API JWT."""
     try:
@@ -280,7 +240,7 @@ def firebase_session(payload: FirebaseSessionRequest, request: Request):
     return Token(access_token=access_token, refresh_token=refresh_token, user=user)
 
 
-@router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit_dep("auth_register", 5, 60))])
 def register(payload: UserCreate, request: Request):
     clean_email = payload.email.strip().lower()
     admin_id = payload.admin_id.strip() if payload.admin_id and payload.admin_id.strip() else None
@@ -290,13 +250,13 @@ def register(payload: UserCreate, request: Request):
     role_str = payload.role.value if hasattr(payload.role, "value") else str(payload.role)
 
     if payload.role == RoleEnum.admin:
-        if admin_id and not reg_num:
-            reg_num = admin_id
-        if not db_service.is_admin_registration_available():
+        if not getattr(settings, "ALLOW_ADMIN_REGISTRATION", False) or not db_service.is_admin_registration_available():
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Self-assignment of the Admin role is strictly forbidden.",
             )
+        if admin_id and not reg_num:
+            reg_num = admin_id
 
     # Validate role-specific required identifiers
     if payload.role == RoleEnum.student:
@@ -395,14 +355,15 @@ def register(payload: UserCreate, request: Request):
         )
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
+        logger.exception("Registration failed for %s", _mask_email(clean_email))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Unable to process registration: {str(e)}",
+            detail="Unable to process registration. Please try again later.",
         )
 
 
-@router.post("/verify-email", response_model=UserOut)
+@router.post("/verify-email", response_model=UserOut, dependencies=[Depends(rate_limit_dep("auth_verify_otp", 10, 60))])
 def verify_email(payload: VerifyEmailRequest, request: Request):
     clean_email = str(payload.email).strip().lower()
     otp_input = str(payload.otp_code).strip()
@@ -479,7 +440,7 @@ def verify_email(payload: VerifyEmailRequest, request: Request):
         # Determine approval status: students & volunteers require faculty approval; faculty require admin approval
         p_role = str(pending.get("role", "student")).lower()
         if p_role == "admin":
-            if not db_service.is_admin_registration_available():
+            if not getattr(settings, "ALLOW_ADMIN_REGISTRATION", False) or not db_service.is_admin_registration_available():
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Self-assignment of the Admin role is strictly forbidden.",
@@ -556,34 +517,24 @@ def verify_email(payload: VerifyEmailRequest, request: Request):
     return updated_user
 
 
-@router.post("/email/send-login-otp")
+@router.post("/email/send-login-otp", dependencies=[Depends(rate_limit_dep("auth_send_otp", 5, 60))])
 def send_email_login_otp(payload: EmailSendOtpRequest, request: Request):
     clean_email = payload.email.strip().lower()
     role_str = payload.role.value if hasattr(payload.role, "value") else str(payload.role)
 
-    # Test user bypass: no OTP email needed
-    if clean_email in TEST_USER_ACCOUNTS:
-        logger.info("[AUTH] [TEST_USER_BYPASS] OTP send bypassed for %s", clean_email)
-        return {"message": "Test user bypass active. You can proceed directly.", "email_sent": True}
-
+    generic_resp = {"message": "If an eligible account exists, a login OTP has been sent.", "email_sent": True}
     user = db_service.get_user_by_email(clean_email)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No account found with this email.",
-        )
+    if not user or getattr(user, "is_deleted", False):
+        return generic_resp
 
     user_role_str = (user.role.value if hasattr(user.role, "value") else str(user.role)).lower().strip()
     target_role_str = role_str.lower().strip()
     if user_role_str != target_role_str:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Selected role '{target_role_str}' does not match your registered account role.",
-        )
+        return generic_resp
 
     appr_st = str(getattr(user, "approval_status", "APPROVED") or "APPROVED").upper().strip()
     if not user.is_active and appr_st not in ("PENDING", "PENDING_FACULTY_APPROVAL", "PENDING_ADMIN_APPROVAL", "REJECTED"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is currently inactive.")
+        return generic_resp
 
     otp = generate_otp()
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
@@ -604,41 +555,17 @@ def send_email_login_otp(payload: EmailSendOtpRequest, request: Request):
             detail="Unable to send login OTP email at this time. Please try again later.",
         )
 
-    return {"message": "Login OTP has been sent to your email.", "email_sent": True}
+    return generic_resp
 
 
-@router.post("/email/verify-login-otp", response_model=Token)
+@router.post("/email/verify-login-otp", response_model=Token, dependencies=[Depends(rate_limit_dep("auth_verify_otp", 10, 60))])
 def verify_email_login_otp(payload: EmailVerifyOtpRequest, request: Request):
     clean_email = payload.email.strip().lower()
     role_str = payload.role.value if hasattr(payload.role, "value") else str(payload.role)
 
-    # Test user bypass: no OTP code verification needed
-    if clean_email in TEST_USER_ACCOUNTS:
-        test_info = TEST_USER_ACCOUNTS[clean_email]
-        user = db_service.get_user_by_email(clean_email)
-        if not user:
-            user = db_service.create_user(
-                name=test_info["name"],
-                email=clean_email,
-                hashed_password=hash_password(test_info["default_password"]),
-                role=test_info["role"],
-                registration_number=test_info.get("registration_number"),
-                admin_id=test_info.get("admin_id"),
-                department=test_info.get("department"),
-                semester=test_info.get("semester"),
-                is_email_verified=True,
-                is_active=True,
-                approval_status="APPROVED",
-            )
-        access_expires = timedelta(days=30)
-        role_val = user.role.value if hasattr(user.role, "value") else str(user.role)
-        access_token = create_access_token({"sub": str(user.id), "role": role_val}, access_expires)
-        refresh_token = create_refresh_token({"sub": str(user.id)})
-        _log(user.id, "test_user_bypass_login", request)
-        return Token(access_token=access_token, refresh_token=refresh_token, user=user)
     user = db_service.get_user_by_email(clean_email)
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if not user or getattr(user, "is_deleted", False):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or OTP.")
 
     user_role_str = (user.role.value if hasattr(user.role, "value") else str(user.role)).lower().strip()
     target_role_str = role_str.lower().strip()
@@ -651,6 +578,9 @@ def verify_email_login_otp(payload: EmailVerifyOtpRequest, request: Request):
     appr_st = str(getattr(user, "approval_status", "APPROVED") or "APPROVED").upper().strip()
     if not user.is_active and appr_st not in ("PENDING", "PENDING_FACULTY_APPROVAL", "PENDING_ADMIN_APPROVAL", "REJECTED"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is currently inactive.")
+
+    if not getattr(user, "is_email_verified", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Please verify your email first")
 
     ok, msg, verification = db_service.verify_login_otp_code(clean_email, payload.otp_code.strip())
     if not ok:
@@ -665,7 +595,7 @@ def verify_email_login_otp(payload: EmailVerifyOtpRequest, request: Request):
     return Token(access_token=access_token, refresh_token=refresh_token, user=user)
 
 
-@router.post("/resend-verification-otp")
+@router.post("/resend-verification-otp", dependencies=[Depends(rate_limit_dep("auth_send_otp", 5, 60))])
 def resend_verification_otp(payload: ResendOtpRequest):
     clean_email = str(payload.email).strip().lower()
 
@@ -743,64 +673,14 @@ def resend_verification_otp(payload: ResendOtpRequest):
     )
 
 
-@router.post("/login", response_model=Token)
+@router.post("/login", response_model=Token, dependencies=[Depends(rate_limit_dep("auth_login", 15, 60))])
 def login(payload: UserLogin, request: Request):
     clean_email = payload.email.strip().lower()
     role_str = payload.role.value if hasattr(payload.role, "value") else str(payload.role)
 
-    # -------------------------------------------------------------------
-    # TEST USER INSTANT AUTHENTICATION BYPASS
-    # student@test.com, faculty@test.com, volunteer@test.com, admin@test.com
-    # No password check, no OTP, no unverified email blocks, no approval wait.
-    # -------------------------------------------------------------------
-    if clean_email in TEST_USER_ACCOUNTS:
-        test_info = TEST_USER_ACCOUNTS[clean_email]
-        user = db_service.get_user_by_email(clean_email)
-        target_role = test_info["role"]
-
-        if not user:
-            user = db_service.create_user(
-                name=test_info["name"],
-                email=clean_email,
-                hashed_password=hash_password(test_info["default_password"]),
-                role=target_role,
-                registration_number=test_info.get("registration_number"),
-                admin_id=test_info.get("admin_id"),
-                department=test_info.get("department"),
-                semester=test_info.get("semester"),
-                is_email_verified=True,
-                is_active=True,
-                approval_status="APPROVED",
-            )
-            logger.info("[AUTH] [TEST_USER_BYPASS] Created demo account %s", clean_email)
-        else:
-            updates = {}
-            if not user.is_email_verified:
-                updates["is_email_verified"] = True
-            if not user.is_active:
-                updates["is_active"] = True
-            if getattr(user, "approval_status", "") != "APPROVED":
-                updates["approval_status"] = "APPROVED"
-            if updates:
-                user = db_service.update_user(user.id, updates)
-
-        access_expires = timedelta(days=30)
-        role_val = user.role.value if hasattr(user.role, "value") else str(user.role)
-        access_token = create_access_token({"sub": str(user.id), "role": role_val}, access_expires)
-        refresh_token = create_refresh_token({"sub": str(user.id)})
-        _log(user.id, "test_user_bypass_login", request)
-        logger.info("[AUTH] [TEST_USER_BYPASS] Instant authentication for test user %s (role: %s)", clean_email, role_val)
-        return Token(access_token=access_token, refresh_token=refresh_token, user=user)
-
     user = db_service.get_user_by_email(clean_email)
 
-    if not user:
-        pending = db_service.get_pending_registration(clean_email)
-        if pending:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Your email has not been verified yet. Please complete verification with the OTP sent to your email before logging in.",
-            )
+    if not user or getattr(user, "is_deleted", False):
         _log(None, "login_failed", request)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
 
@@ -866,7 +746,7 @@ def login(payload: UserLogin, request: Request):
     return Token(access_token=access_token, refresh_token=refresh_token, user=user)
 
 
-@router.post("/refresh", response_model=Token)
+@router.post("/refresh", response_model=Token, dependencies=[Depends(rate_limit_dep("auth_refresh", 30, 60))])
 def refresh_token(payload: TokenRefreshRequest):
     data = decode_token(payload.refresh_token)
     if not data or data.get("type") != "refresh":
@@ -904,7 +784,7 @@ def logout(request: Request, current_user: User = Depends(get_current_user)):
     return {"message": "Logged out successfully. Session invalidated."}
 
 
-@router.post("/forgot-password")
+@router.post("/forgot-password", dependencies=[Depends(rate_limit_dep("auth_pwd_reset", 5, 60))])
 def forgot_password(payload: ForgotPasswordRequest):
     """Initiate password reset by generating a secure 6-digit OTP and sending via Gmail SMTP."""
     clean_email = str(payload.email).strip().lower()
@@ -954,7 +834,7 @@ def forgot_password(payload: ForgotPasswordRequest):
     return {"message": "If that email exists, a password reset OTP has been sent."}
 
 
-@router.post("/verify-reset-otp")
+@router.post("/verify-reset-otp", dependencies=[Depends(rate_limit_dep("auth_verify_otp", 10, 60))])
 def verify_reset_otp(payload: VerifyResetOtpRequest):
     """Verify submitted 6-digit password reset OTP on the backend before allowing password update."""
     clean_email = str(payload.email).strip().lower()
@@ -990,12 +870,10 @@ def verify_reset_otp(payload: VerifyResetOtpRequest):
             detail="This OTP has expired. Please request a new OTP.",
         )
 
-    # 3. Constant-time secure verification
+    # 3. Constant-time secure verification (bcrypt hash required)
     is_valid = False
     if getattr(reset, "hashed_otp", None):
         is_valid = verify_otp_hash(otp_input, reset.hashed_otp)
-    elif getattr(reset, "otp_code", None):
-        is_valid = (str(reset.otp_code).strip() == otp_input)
 
     if not is_valid:
         new_att = att + 1
@@ -1021,18 +899,27 @@ def verify_reset_otp(payload: VerifyResetOtpRequest):
     return {"message": "OTP verified successfully. You may now reset your password."}
 
 
-@router.post("/reset-password")
+@router.post("/reset-password", dependencies=[Depends(rate_limit_dep("auth_pwd_reset", 10, 60))])
 def reset_password(payload: ResetPasswordRequest, request: Request):
-    """Verify OTP and update user password, invalidating OTP and synchronizing Firebase Auth."""
+    """Verify OTP and update user password, invalidating OTP, sessions, and synchronizing Firebase Auth."""
     clean_email = str(payload.email).strip().lower()
     otp_input = str(payload.otp_code).strip()
     user = db_service.get_user_by_email(clean_email)
     if not user:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OTP")
 
     reset = db_service.get_latest_password_reset_for_user(user.id)
     if not reset:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OTP")
+
+    max_att = getattr(reset, "max_attempts", getattr(settings, "OTP_MAX_ATTEMPTS", 5)) or 5
+    att = getattr(reset, "attempts", 0)
+    if att >= max_att:
+        db_service.mark_password_reset_used(reset.id)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Maximum verification attempts exceeded. Please request a new OTP.",
+        )
 
     # Expiry check
     exp = reset.expires_at
@@ -1042,18 +929,30 @@ def reset_password(payload: ResetPasswordRequest, request: Request):
         db_service.mark_password_reset_used(reset.id)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OTP")
 
-    # OTP verification
+    # OTP verification (bcrypt hash only)
     is_valid = False
     if getattr(reset, "hashed_otp", None):
         is_valid = verify_otp_hash(otp_input, reset.hashed_otp)
-    elif getattr(reset, "otp_code", None):
-        is_valid = (str(reset.otp_code).strip() == otp_input)
 
     if not is_valid:
+        new_att = att + 1
+        db_service.update_password_reset(reset.id, {"attempts": new_att})
+        if new_att >= max_att:
+            db_service.mark_password_reset_used(reset.id)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Maximum verification attempts exceeded. Please request a new OTP.",
+            )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid OTP")
 
-    # Update password in Firestore
-    db_service.update_user(user.id, {"hashed_password": hash_password(payload.new_password)})
+    # Update password and revoke all active sessions in Firestore
+    db_service.update_user(
+        user.id,
+        {
+            "hashed_password": hash_password(payload.new_password),
+            "token_valid_after": datetime.now(timezone.utc),
+        },
+    )
 
     # Invalidate this OTP and all other active resets for this user
     db_service.mark_password_reset_used(reset.id)

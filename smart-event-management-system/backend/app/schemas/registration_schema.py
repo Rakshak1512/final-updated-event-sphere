@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.registration import RegistrationStatus
 from app.schemas.event_schema import EventOut
@@ -84,9 +84,9 @@ class TeamMemberOut(BaseModel):
 
 
 class TeamCreate(BaseModel):
-    event_id: int
-    team_name: str
-    member_registration_numbers: list[str] = []
+    event_id: int = Field(..., ge=1)
+    team_name: str = Field(..., min_length=2, max_length=100)
+    member_registration_numbers: list[str] = Field(default_factory=list, max_length=20)
 
 
 class TeamOut(BaseModel):

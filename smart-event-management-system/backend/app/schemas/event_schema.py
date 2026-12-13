@@ -6,30 +6,30 @@ from pydantic import BaseModel, Field
 
 class EventCreate(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
-    description: str = Field(..., min_length=10)
-    category: str = Field(..., max_length=100)
-    venue: str = Field(..., max_length=200)
+    description: str = Field(..., min_length=10, max_length=5000)
+    category: str = Field(..., min_length=2, max_length=100)
+    venue: str = Field(..., min_length=2, max_length=200)
     event_date: date
-    event_time: str = Field(..., max_length=20)
-    total_seats: int = Field(..., ge=1)
+    event_time: str = Field(..., min_length=1, max_length=20)
+    total_seats: int = Field(..., ge=1, le=50000)
     registration_type: str = Field("both", pattern="^(individual|team|both)$")
     max_team_size: int = Field(4, ge=2, le=20)
-    rules: Optional[str] = None
-    requirements: Optional[str] = None
+    rules: Optional[str] = Field(None, max_length=5000)
+    requirements: Optional[str] = Field(None, max_length=5000)
 
 
 class EventUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=3, max_length=200)
-    description: Optional[str] = Field(None, min_length=10)
-    category: Optional[str] = Field(None, max_length=100)
-    venue: Optional[str] = Field(None, max_length=200)
+    description: Optional[str] = Field(None, min_length=10, max_length=5000)
+    category: Optional[str] = Field(None, min_length=2, max_length=100)
+    venue: Optional[str] = Field(None, min_length=2, max_length=200)
     event_date: Optional[date] = None
-    event_time: Optional[str] = Field(None, max_length=20)
-    total_seats: Optional[int] = Field(None, ge=1)
+    event_time: Optional[str] = Field(None, min_length=1, max_length=20)
+    total_seats: Optional[int] = Field(None, ge=1, le=50000)
     registration_type: Optional[str] = Field(None, pattern="^(individual|team|both)$")
     max_team_size: Optional[int] = Field(None, ge=2, le=20)
-    rules: Optional[str] = None
-    requirements: Optional[str] = None
+    rules: Optional[str] = Field(None, max_length=5000)
+    requirements: Optional[str] = Field(None, max_length=5000)
 
 
 class EventOut(BaseModel):

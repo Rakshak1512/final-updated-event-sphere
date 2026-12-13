@@ -134,13 +134,10 @@ export default function Login() {
     }
   };
 
-  const TEST_EMAILS = ["student@test.com", "faculty@test.com", "volunteer@test.com", "admin@test.com"];
-
   const validatePasswordForm = () => {
     const e = {};
-    const isTest = TEST_EMAILS.includes(form.email.trim().toLowerCase());
     if (!/^\S+@\S+\.\S+$/.test(form.email)) e.email = "Enter a valid email address";
-    if (!isTest && !form.password) e.password = "Password is required";
+    if (!form.password) e.password = "Password is required";
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -150,11 +147,9 @@ export default function Login() {
     if (!validatePasswordForm()) return;
     setSubmitting(true);
     try {
-      const isTest = TEST_EMAILS.includes(form.email.trim().toLowerCase());
       const payload = {
         ...form,
         role,
-        password: form.password || (isTest ? "Test@12345" : ""),
       };
       const user = await login(payload);
       toast.success(`Welcome back, ${user?.name ? user.name.split(" ")[0] : "User"}!`);
@@ -492,58 +487,62 @@ export default function Login() {
             </Link>
           </div>
 
-          {/* Secondary Test Users Section */}
-          <div
-            style={{
-              marginTop: 20,
-              paddingTop: 18,
-              borderTop: "1px dashed var(--border-color)",
-              textAlign: "center",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setIsTestModalOpen(true)}
+          {/* Secondary Test Users Section (development only) */}
+          {import.meta.env.DEV && (
+            <div
               style={{
-                background: "var(--bg-glass)",
-                border: "1px solid rgba(139, 92, 246, 0.3)",
-                color: "var(--text-primary)",
-                borderRadius: 12,
-                padding: "8px 18px",
-                fontSize: 13,
-                fontWeight: 600,
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                transition: "all 0.2s ease",
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = "#8b5cf6";
-                e.currentTarget.style.background = "rgba(139, 92, 246, 0.1)";
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = "rgba(139, 92, 246, 0.3)";
-                e.currentTarget.style.background = "var(--bg-glass)";
+                marginTop: 20,
+                paddingTop: 18,
+                borderTop: "1px dashed var(--border-color)",
+                textAlign: "center",
               }}
             >
-              <span>🧪</span>
-              <span>Test Users</span>
-            </button>
-            <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
-              Quick access to demo accounts
-            </p>
-          </div>
+              <button
+                type="button"
+                onClick={() => setIsTestModalOpen(true)}
+                style={{
+                  background: "var(--bg-glass)",
+                  border: "1px solid rgba(139, 92, 246, 0.3)",
+                  color: "var(--text-primary)",
+                  borderRadius: 12,
+                  padding: "8px 18px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  transition: "all 0.2s ease",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.borderColor = "#8b5cf6";
+                  e.currentTarget.style.background = "rgba(139, 92, 246, 0.1)";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.borderColor = "rgba(139, 92, 246, 0.3)";
+                  e.currentTarget.style.background = "var(--bg-glass)";
+                }}
+              >
+                <span>🧪</span>
+                <span>Test Users</span>
+              </button>
+              <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
+                Quick access to demo accounts
+              </p>
+            </div>
+          )}
         </motion.div>
 
-        {/* Interactive Glassmorphism Test Users Modal */}
-        <TestUsersModal
-          isOpen={isTestModalOpen}
-          onClose={() => setIsTestModalOpen(false)}
-          onUseAccount={handleUseAccount}
-          onLoginNow={handleLoginNow}
-          isLoggingIn={submitting}
-        />
+        {/* Interactive Glassmorphism Test Users Modal (development only) */}
+        {import.meta.env.DEV && (
+          <TestUsersModal
+            isOpen={isTestModalOpen}
+            onClose={() => setIsTestModalOpen(false)}
+            onUseAccount={handleUseAccount}
+            onLoginNow={handleLoginNow}
+            isLoggingIn={submitting}
+          />
+        )}
       </div>
     </PageTransition>
   );

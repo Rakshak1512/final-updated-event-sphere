@@ -13,14 +13,18 @@ export function fileUrl(path) {
   const str = String(path).trim();
   if (!str) return null;
 
-  // 1. Fully-qualified or data URL - NEVER prepend backend URL
+  // 1. Fully-qualified or safe image data/blob URL - NEVER prepend backend URL
+  const lower = str.toLowerCase();
   if (
-    str.startsWith("http://") ||
-    str.startsWith("https://") ||
-    str.startsWith("data:") ||
-    str.startsWith("blob:")
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("data:image/") ||
+    lower.startsWith("blob:")
   ) {
     return str;
+  }
+  if (lower.startsWith("javascript:") || lower.startsWith("data:")) {
+    return null;
   }
 
   // 2. Normalize slashes

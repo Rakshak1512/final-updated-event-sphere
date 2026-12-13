@@ -56,6 +56,12 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
     if user is None:
         raise credentials_exception
 
+    if getattr(user, "is_deleted", False) or str(getattr(user, "approval_status", "") or "").upper().strip() in ("REMOVED", "DELETED"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="ACCOUNT_REMOVED",
+        )
+
     # Strictly block unverified accounts from accessing protected resources
     if not getattr(user, "is_email_verified", False):
         raise HTTPException(
@@ -101,19 +107,30 @@ def require_role(*roles: RoleEnum):
                 detail="You do not have permission to perform this action",
             )
 
-        # Admin accounts are always approved and bypass approval requirement
-        if user_role == "admin":
-            return current_user
-
         if getattr(current_user, "is_deleted", False):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="ACCOUNT_REMOVED",
             )
 
-        # Enforce strict approval status for non-admin roles
         raw_st = getattr(current_user, "approval_status", None)
         approval_st = str(raw_st or "PENDING").upper().strip()
+        if approval_st in ("REMOVED", "DELETED"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="ACCOUNT_REMOVED",
+            )
+
+        # Admin accounts are approved once verified unless deactivated/deleted
+        if user_role == "admin":
+            if not getattr(current_user, "is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="ACCOUNT_REMOVED",
+                )
+            return current_user
+
+        # Enforce strict approval status for non-admin roles
         if approval_st in ("ACTIVE", "APPROVED"):
             return current_user
 
@@ -147,19 +164,30 @@ def get_current_approved_user(current_user: User = Depends(get_current_user)) ->
         if hasattr(current_user.role, "value")
         else str(current_user.role).lower()
     )
-    # Admin accounts are always approved and bypass approval requirement
-    if user_role == "admin":
-        return current_user
-
     if getattr(current_user, "is_deleted", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="ACCOUNT_REMOVED",
         )
 
-    # Enforce strict approval status for non-admin roles
     raw_st = getattr(current_user, "approval_status", None)
     approval_st = str(raw_st or "PENDING").upper().strip()
+    if approval_st in ("REMOVED", "DELETED"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="ACCOUNT_REMOVED",
+        )
+
+    # Admin accounts are approved once verified unless deactivated/deleted
+    if user_role == "admin":
+        if not getattr(current_user, "is_active", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="ACCOUNT_REMOVED",
+            )
+        return current_user
+
+    # Enforce strict approval status for non-admin roles
     if approval_st in ("ACTIVE", "APPROVED"):
         return current_user
 
@@ -190,9 +218,16 @@ def get_client_ip(request: Request) -> str:
         return "unknown"
     headers = getattr(request, "headers", None)
     if headers:
+        # Prefer Vercel-verified client IP headers over client-spoofable X-Forwarded-For
+        vercel_ip = headers.get("x-vercel-forwarded-for") or headers.get("x-real-ip")
+        if vercel_ip:
+            return vercel_ip.split(",")[0].strip()
         forwarded = headers.get("x-forwarded-for")
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            # Rightmost entry added by the trusted edge proxy when not on Vercel
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            if parts:
+                return parts[-1]
     client = getattr(request, "client", None)
     if client and hasattr(client, "host"):
         return client.host

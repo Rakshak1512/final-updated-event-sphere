@@ -78,9 +78,12 @@ def _sync_firebase_user(email: str, password: str) -> None:
 def seed_test_users():
     """
     Idempotently seeds development and demo user accounts in the database.
-    Never logs raw passwords.
-    Ensures correct password hashes and verified/active flags are set.
+    Blocked in production environments. Never logs raw passwords.
     """
+    from app.core.config import settings
+    if (settings.APP_ENV or "").strip().lower() == "production":
+        logger.warning("Refusing to seed test users in production environment.")
+        return
     for item in TEST_USERS:
         clean_email = item["email"].strip().lower()
         role = item["role"]

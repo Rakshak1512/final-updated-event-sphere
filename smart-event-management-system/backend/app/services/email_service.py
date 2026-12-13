@@ -11,7 +11,9 @@ Configured via environment variables in backend .env:
 - SMTP_USE_TLS: True (STARTTLS)
 """
 from datetime import datetime
+from html import escape as html_escape
 import logging
+import re
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -21,6 +23,21 @@ from typing import Optional, Tuple
 from app.core.config import settings
 
 logger = logging.getLogger("app.email")
+
+
+def _esc(val: object, default: str = "") -> str:
+    """HTML-escape untrusted values before interpolating into email HTML."""
+    if val is None or val == "":
+        return html_escape(default)
+    return html_escape(str(val), quote=True)
+
+
+def _safe_href(url: Optional[str], fallback: str = "") -> str:
+    """Allow only http(s) URLs in HTML anchor href attributes."""
+    raw = str(url or "").strip()
+    if raw.lower().startswith(("http://", "https://")):
+        return html_escape(raw, quote=True)
+    return html_escape(fallback, quote=True)
 
 
 def _mask_email(email: str) -> str:
@@ -205,12 +222,14 @@ def send_email_detailed(
     if not to_addr:
         return False, "Recipient email address is required."
 
+    clean_subject = re.sub(r"[\r\n]+", " ", str(subject or "")).strip()[:200]
+
     # Immediate bypass for test demo accounts
     if to_addr in TEST_USER_EMAILS:
-        logger.info("[EMAIL] [TEST_USER] Email '%s' bypassed for test user %s", subject, _mask_email(to_addr))
+        logger.info("[EMAIL] [TEST_USER] Email '%s' bypassed for test user %s", clean_subject, _mask_email(to_addr))
         return True, "Test user email bypassed"
 
-    return _send_via_smtp(to_addr, subject, html_body, text_body)
+    return _send_via_smtp(to_addr, clean_subject, html_body, text_body)
 
 
 def send_email(to_email: str, subject: str, html_body: str, text_body: Optional[str] = None) -> bool:
@@ -256,6 +275,8 @@ def send_otp_email(
 
     exp_mins = expiry_minutes or settings.OTP_EXPIRE_MINUTES or 5
     user_name = name or "User"
+    safe_user_name = _esc(user_name, "User")
+    safe_otp = _esc(otp)
     subject = "EventSphere Email Verification OTP"
 
     html_content = f"""<!DOCTYPE html>
@@ -281,14 +302,14 @@ def send_otp_email(
         Email Verification OTP
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Hello <strong style="color: #f1f5f9;">{user_name}</strong>,<br><br>
+        Hello <strong style="color: #f1f5f9;">{safe_user_name}</strong>,<br><br>
         Your EventSphere verification OTP is:
       </p>
       
       <!-- OTP Box -->
       <div style="background: rgba(99, 102, 241, 0.1); border: 1.5px dashed #818cf8; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0;">
         <span style="font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #a5b4fc; font-family: 'Courier New', Courier, monospace; display: inline-block; padding-left: 10px;">
-          {otp}
+          {safe_otp}
         </span>
       </div>
       
@@ -350,6 +371,9 @@ def send_password_reset_otp_email(
 
     exp_mins = expiry_minutes or settings.OTP_EXPIRE_MINUTES or 5
     user_name = name or "User"
+    safe_user_name = _esc(user_name, "User")
+    safe_otp_code = _esc(otp_code)
+    safe_app_name = _esc(settings.APP_NAME)
     subject = f"{settings.APP_NAME} - Password Reset OTP"
 
     html_content = f"""<!DOCTYPE html>
@@ -357,23 +381,23 @@ def send_password_reset_otp_email(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{subject}</title>
+  <title>{_esc(subject)}</title>
 </head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.4);">
     <div style="background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%); padding: 28px 24px; text-align: center;">
-      <h1 style="margin: 0; font-size: 24px; font-weight: 800; color: #ffffff;">{settings.APP_NAME}</h1>
+      <h1 style="margin: 0; font-size: 24px; font-weight: 800; color: #ffffff;">{safe_app_name}</h1>
       <p style="margin: 4px 0 0; color: rgba(255,255,255,0.9); font-size: 13px;">Smart Event Management System</p>
     </div>
     <div style="padding: 30px 24px;">
       <h2 style="margin: 0 0 12px; font-size: 19px; color: #f8fafc;">Password Reset OTP</h2>
       <p style="margin: 0 0 18px; font-size: 14px; color: #94a3b8;">
-        Hello <strong style="color: #f1f5f9;">{user_name}</strong>,<br><br>
+        Hello <strong style="color: #f1f5f9;">{safe_user_name}</strong>,<br><br>
         We received a request to reset your EventSphere account password. Your 6-digit verification OTP is:
       </p>
       <div style="background: rgba(99, 102, 241, 0.1); border: 1.5px dashed #818cf8; border-radius: 12px; padding: 20px; text-align: center; margin: 20px 0;">
         <span style="font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #a5b4fc; font-family: monospace; display: inline-block; padding-left: 10px;">
-          {otp_code}
+          {safe_otp_code}
         </span>
       </div>
       <div style="background: #0f172a; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;">
@@ -424,29 +448,35 @@ def send_registration_confirmation_email(
     date_val = event_date or "To be announced"
     time_val = event_time or "To be announced"
     venue_val = venue or "Campus Venue"
+    safe_name = _esc(name)
+    safe_title = _esc(event_title)
+    safe_ticket = _esc(ticket_code)
+    safe_date = _esc(date_val)
+    safe_time = _esc(time_val)
+    safe_venue = _esc(venue_val)
 
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden;">
     <div style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); padding: 28px 24px; text-align: center;">
       <h1 style="margin: 0; font-size: 24px; font-weight: 800; color: #ffffff;">🎉 Registration Confirmed</h1>
-      <p style="margin: 4px 0 0; color: rgba(255,255,255,0.9); font-size: 14px;">{settings.APP_NAME}</p>
+      <p style="margin: 4px 0 0; color: rgba(255,255,255,0.9); font-size: 14px;">{_esc(settings.APP_NAME)}</p>
     </div>
     <div style="padding: 28px 24px;">
-      <p style="margin: 0 0 16px; font-size: 15px; color: #f1f5f9;">Hello <strong>{name}</strong>,</p>
+      <p style="margin: 0 0 16px; font-size: 15px; color: #f1f5f9;">Hello <strong>{safe_name}</strong>,</p>
       <p style="margin: 0 0 20px; font-size: 14px; color: #94a3b8; line-height: 1.5;">
-        You have successfully registered for <strong>{event_title}</strong>. Here are your event details:
+        You have successfully registered for <strong>{safe_title}</strong>. Here are your event details:
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px; margin-bottom: 20px; border: 1px solid #334155;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
-          <tr><td style="padding: 6px 0; color: #94a3b8; width: 110px;">Event:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 600;">{event_title}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8; width: 110px;">Event:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 600;">{safe_title}</td></tr>
           <tr><td style="padding: 6px 0; color: #94a3b8;">Status:</td><td style="padding: 6px 0; color: #34d399; font-weight: 700;">Confirmed</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Ticket Code:</td><td style="padding: 6px 0; color: #a5b4fc; font-family: monospace; font-weight: 700; font-size: 15px;">#{ticket_code}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Date:</td><td style="padding: 6px 0; color: #f8fafc;">{date_val}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Time:</td><td style="padding: 6px 0; color: #f8fafc;">{time_val}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Venue:</td><td style="padding: 6px 0; color: #f8fafc;">{venue_val}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Ticket Code:</td><td style="padding: 6px 0; color: #a5b4fc; font-family: monospace; font-weight: 700; font-size: 15px;">#{safe_ticket}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Date:</td><td style="padding: 6px 0; color: #f8fafc;">{safe_date}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Time:</td><td style="padding: 6px 0; color: #f8fafc;">{safe_time}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Venue:</td><td style="padding: 6px 0; color: #f8fafc;">{safe_venue}</td></tr>
         </table>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #cbd5e1; line-height: 1.5;">
@@ -477,10 +507,16 @@ def send_registration_approved_email(
     venue_val = venue or "Campus Venue"
     reg_val = registration_number or "N/A"
     ticket_val = ticket_code or "N/A"
+    safe_name = _esc(name)
+    safe_title = _esc(event_title)
+    safe_reg = _esc(reg_val)
+    safe_ticket = _esc(ticket_val)
+    safe_date = _esc(date_val)
+    safe_venue = _esc(venue_val)
 
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border-radius: 18px; border: 1px solid #334155; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.35);">
     <div style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); padding: 28px 24px; text-align: center;">
@@ -488,18 +524,18 @@ def send_registration_approved_email(
       <p style="margin: 0; color: rgba(255,255,255,0.9); font-size: 14px;">EventSphere Smart Event System</p>
     </div>
     <div style="padding: 26px;">
-      <p style="margin: 0 0 16px; font-size: 15px; color: #f1f5f9;">Hello <strong>{name}</strong>,</p>
+      <p style="margin: 0 0 16px; font-size: 15px; color: #f1f5f9;">Hello <strong>{safe_name}</strong>,</p>
       <p style="margin: 0 0 18px; font-size: 14px; color: #cbd5e1; line-height: 1.55;">
-        Great news! Your registration for <strong>{event_title}</strong> has been officially approved by the faculty coordinator.
+        Great news! Your registration for <strong>{safe_title}</strong> has been officially approved by the faculty coordinator.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px; margin-bottom: 20px; border: 1px solid #334155;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
-          <tr><td style="padding: 6px 0; color: #94a3b8; width: 120px;">Event:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 600;">{event_title}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8; width: 120px;">Event:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 600;">{safe_title}</td></tr>
           <tr><td style="padding: 6px 0; color: #94a3b8;">Status:</td><td style="padding: 6px 0; color: #34d399; font-weight: 700;">Approved</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Register No:</td><td style="padding: 6px 0; color: #a5b4fc; font-family: monospace; font-weight: 700;">{reg_val}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Ticket / Pass:</td><td style="padding: 6px 0; color: #a5b4fc; font-family: monospace; font-weight: 700; font-size: 14px;">#{ticket_val}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Date:</td><td style="padding: 6px 0; color: #f8fafc;">{date_val}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Venue:</td><td style="padding: 6px 0; color: #f8fafc;">{venue_val}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Register No:</td><td style="padding: 6px 0; color: #a5b4fc; font-family: monospace; font-weight: 700;">{safe_reg}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Ticket / Pass:</td><td style="padding: 6px 0; color: #a5b4fc; font-family: monospace; font-weight: 700; font-size: 14px;">#{safe_ticket}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Date:</td><td style="padding: 6px 0; color: #f8fafc;">{safe_date}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Venue:</td><td style="padding: 6px 0; color: #f8fafc;">{safe_venue}</td></tr>
         </table>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #94a3b8; line-height: 1.5;">
@@ -520,11 +556,11 @@ def send_certificate_uploaded_email(to_email: str, name: str, cert_title: str) -
     subject = f"New Certificate Available: {cert_title}"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; padding: 28px 24px; text-align: center;">
     <h2 style="color: #a5b4fc; margin-top: 0;">🎓 Certificate Issued</h2>
-    <p style="color: #cbd5e1; font-size: 14.5px;">Hi <strong>{name}</strong>, a new certificate titled <strong>{cert_title}</strong> has been uploaded to your account.</p>
+    <p style="color: #cbd5e1; font-size: 14.5px;">Hi <strong>{_esc(name)}</strong>, a new certificate titled <strong>{_esc(cert_title)}</strong> has been uploaded to your account.</p>
     <p style="color: #94a3b8; font-size: 13px;">Log in to EventSphere to preview and download your certificate.</p>
   </div>
 </body>
@@ -539,11 +575,11 @@ def send_certificate_updated_email(to_email: str, name: str, cert_title: str) ->
     subject = f"Certificate Updated: {cert_title}"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; padding: 28px 24px; text-align: center;">
     <h2 style="color: #38bdf8; margin-top: 0;">📜 Certificate Correction/Update</h2>
-    <p style="color: #cbd5e1; font-size: 14.5px;">Hi <strong>{name}</strong>, your certificate <strong>{cert_title}</strong> has been updated with verified corrections.</p>
+    <p style="color: #cbd5e1; font-size: 14.5px;">Hi <strong>{_esc(name)}</strong>, your certificate <strong>{_esc(cert_title)}</strong> has been updated with verified corrections.</p>
     <p style="color: #94a3b8; font-size: 13px;">Please log in to your EventSphere profile to view or download the updated certificate.</p>
   </div>
 </body>
@@ -559,12 +595,12 @@ def send_certificate_revoked_email(to_email: str, name: str, cert_title: str, re
     reason_text = reason or "Administrative review or event record adjustment."
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; padding: 28px 24px; text-align: center;">
     <h2 style="color: #f87171; margin-top: 0;">⚠️ Certificate Notice</h2>
-    <p style="color: #cbd5e1; font-size: 14.5px;">Hi <strong>{name}</strong>, please note that certificate <strong>{cert_title}</strong> has been withdrawn or archived.</p>
-    <p style="color: #94a3b8; font-size: 13px;">Reason: {reason_text}</p>
+    <p style="color: #cbd5e1; font-size: 14.5px;">Hi <strong>{_esc(name)}</strong>, please note that certificate <strong>{_esc(cert_title)}</strong> has been withdrawn or archived.</p>
+    <p style="color: #94a3b8; font-size: 13px;">Reason: {_esc(reason_text)}</p>
   </div>
 </body>
 </html>"""
@@ -578,19 +614,19 @@ def send_event_updated_email(to_email: str, name: str, event_title: str, update_
     subject = f"Important Update: {event_title}"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden;">
     <div style="background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%); padding: 24px; text-align: center;">
       <h2 style="margin: 0; color: #ffffff;">Event Information Update</h2>
     </div>
     <div style="padding: 24px;">
-      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{name}</strong>,</p>
+      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{_esc(name)}</strong>,</p>
       <p style="margin: 0 0 16px; font-size: 13.5px; color: #cbd5e1; line-height: 1.5;">
-        There has been an update regarding <strong>{event_title}</strong>:
+        There has been an update regarding <strong>{_esc(event_title)}</strong>:
       </p>
       <div style="background: #0f172a; padding: 14px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #334155;">
-        <p style="margin: 0; font-size: 13px; color: #a5b4fc;"><strong>Details:</strong> {update_details}</p>
+        <p style="margin: 0; font-size: 13px; color: #a5b4fc;"><strong>Details:</strong> {_esc(update_details)}</p>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #94a3b8;">Log in to EventSphere to view your updated schedule and ticket details.</p>
     </div>
@@ -614,20 +650,20 @@ def send_registration_cancellation_email(
 
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden;">
     <div style="background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%); padding: 24px; text-align: center;">
       <h2 style="margin: 0; color: #ffffff;">Registration Update</h2>
     </div>
     <div style="padding: 24px;">
-      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{name}</strong>,</p>
+      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{_esc(name)}</strong>,</p>
       <p style="margin: 0 0 16px; font-size: 13.5px; color: #cbd5e1; line-height: 1.5;">
-        Your registration for <strong>{event_title}</strong> has been cancelled.
+        Your registration for <strong>{_esc(event_title)}</strong> has been cancelled.
       </p>
       <div style="background: #0f172a; padding: 14px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #334155;">
         <p style="margin: 0; font-size: 13px; color: #fca5a5;"><strong>Status:</strong> Cancelled</p>
-        <p style="margin: 6px 0 0; font-size: 12.5px; color: #94a3b8;"><strong>Reason/Note:</strong> {reason_text}</p>
+        <p style="margin: 6px 0 0; font-size: 12.5px; color: #94a3b8;"><strong>Reason/Note:</strong> {_esc(reason_text)}</p>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #94a3b8;">
         If you have questions, please contact the event organizer or department faculty.
@@ -653,20 +689,20 @@ def send_registration_rejected_email(
 
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden;">
     <div style="background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); padding: 24px; text-align: center;">
       <h2 style="margin: 0; color: #ffffff;">Registration Not Approved</h2>
     </div>
     <div style="padding: 24px;">
-      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{name}</strong>,</p>
+      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{_esc(name)}</strong>,</p>
       <p style="margin: 0 0 16px; font-size: 13.5px; color: #cbd5e1; line-height: 1.5;">
-        Your registration application for <strong>{event_title}</strong> was not approved by institutional coordinators.
+        Your registration application for <strong>{_esc(event_title)}</strong> was not approved by institutional coordinators.
       </p>
       <div style="background: #0f172a; padding: 14px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #334155;">
         <p style="margin: 0; font-size: 13px; color: #fbbf24;"><strong>Status:</strong> Not Approved</p>
-        <p style="margin: 6px 0 0; font-size: 12.5px; color: #94a3b8;"><strong>Details:</strong> {reason_text}</p>
+        <p style="margin: 6px 0 0; font-size: 12.5px; color: #94a3b8;"><strong>Details:</strong> {_esc(reason_text)}</p>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #94a3b8;">
         You may explore other open events across campus in the EventSphere portal.
@@ -689,23 +725,23 @@ def send_attendance_confirmed_student_email(
     subject = f"Attendance Confirmed — {event_title}"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden;">
     <div style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); padding: 24px; text-align: center;">
       <h2 style="margin: 0; color: #ffffff;">✓ Attendance Confirmed</h2>
     </div>
     <div style="padding: 24px;">
-      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{student_name}</strong>,</p>
+      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Hello <strong>{_esc(student_name)}</strong>,</p>
       <p style="margin: 0 0 16px; font-size: 13.5px; color: #cbd5e1; line-height: 1.5;">
         Your attendance has been successfully confirmed for:
       </p>
       <div style="background: #0f172a; padding: 16px; border-radius: 10px; margin-bottom: 16px; border: 1px solid #334155;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
-          <tr><td style="padding: 5px 0; color: #94a3b8; width: 120px;">Event:</td><td style="padding: 5px 0; color: #f8fafc; font-weight: 600;">{event_title}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Date:</td><td style="padding: 5px 0; color: #f8fafc;">{event_date}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Attendance Time:</td><td style="padding: 5px 0; color: #34d399; font-weight: 600;">{attendance_time}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Confirmed by:</td><td style="padding: 5px 0; color: #a5b4fc;">{volunteer_name}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8; width: 120px;">Event:</td><td style="padding: 5px 0; color: #f8fafc; font-weight: 600;">{_esc(event_title)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Date:</td><td style="padding: 5px 0; color: #f8fafc;">{_esc(event_date)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Attendance Time:</td><td style="padding: 5px 0; color: #34d399; font-weight: 600;">{_esc(attendance_time)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Confirmed by:</td><td style="padding: 5px 0; color: #a5b4fc;">{_esc(volunteer_name)}</td></tr>
         </table>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #94a3b8;">
@@ -731,24 +767,24 @@ def send_attendance_confirmed_faculty_email(
     subject = f"Student Attendance Confirmed — {event_title}"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; overflow: hidden;">
     <div style="background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%); padding: 24px; text-align: center;">
       <h2 style="margin: 0; color: #ffffff;">Attendee Check-in Notification</h2>
     </div>
     <div style="padding: 24px;">
-      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Dear <strong>{faculty_name}</strong>,</p>
+      <p style="margin: 0 0 14px; font-size: 14.5px; color: #f1f5f9;">Dear <strong>{_esc(faculty_name)}</strong>,</p>
       <p style="margin: 0 0 16px; font-size: 13.5px; color: #cbd5e1; line-height: 1.5;">
         A student has checked in for your event:
       </p>
       <div style="background: #0f172a; padding: 16px; border-radius: 10px; margin-bottom: 16px; border: 1px solid #334155;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
-          <tr><td style="padding: 5px 0; color: #94a3b8; width: 120px;">Student:</td><td style="padding: 5px 0; color: #f8fafc; font-weight: 600;">{student_name}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Registration No:</td><td style="padding: 5px 0; color: #f8fafc;">{registration_number}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Event:</td><td style="padding: 5px 0; color: #f8fafc;">{event_title}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Check-in Time:</td><td style="padding: 5px 0; color: #34d399; font-weight: 600;">{attendance_time}</td></tr>
-          <tr><td style="padding: 5px 0; color: #94a3b8;">Checked in by:</td><td style="padding: 5px 0; color: #a5b4fc;">{volunteer_name}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8; width: 120px;">Student:</td><td style="padding: 5px 0; color: #f8fafc; font-weight: 600;">{_esc(student_name)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Registration No:</td><td style="padding: 5px 0; color: #f8fafc;">{_esc(registration_number)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Event:</td><td style="padding: 5px 0; color: #f8fafc;">{_esc(event_title)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Check-in Time:</td><td style="padding: 5px 0; color: #34d399; font-weight: 600;">{_esc(attendance_time)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #94a3b8;">Checked in by:</td><td style="padding: 5px 0; color: #a5b4fc;">{_esc(volunteer_name)}</td></tr>
         </table>
       </div>
       <p style="margin: 0; font-size: 12.5px; color: #94a3b8;">
@@ -779,38 +815,39 @@ def send_faculty_work_assigned_email(
     """
     subject = f"New Work Assignment: {task_title}"
     link = portal_link or f"{settings.FRONTEND_URL}/faculty/dashboard"
+    safe_link = _safe_href(link, f"{settings.FRONTEND_URL}/faculty/dashboard")
     deadline_str = deadline or "As soon as possible"
-    event_row = f'<tr><td style="padding: 6px 0; color: #94a3b8; width: 120px;">Associated Event:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 600;">{event_title}</td></tr>' if event_title else ""
+    event_row = f'<tr><td style="padding: 6px 0; color: #94a3b8; width: 120px;">Associated Event:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 600;">{_esc(event_title)}</td></tr>' if event_title else ""
 
     p_color = "#38bdf8" if priority.lower() == "low" else "#f59e0b" if priority.lower() == "medium" else "#ef4444"
 
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 540px; margin: 0 auto; background: #1e293b; border-radius: 18px; border: 1px solid #334155; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.4);">
     <div style="background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%); padding: 28px 24px; text-align: center;">
       <h2 style="margin: 0; color: #ffffff; font-size: 20px;">Faculty Work Assignment</h2>
-      <p style="margin: 6px 0 0; color: rgba(255,255,255,0.85); font-size: 13px;">Assigned by {assigned_by_name}</p>
+      <p style="margin: 6px 0 0; color: rgba(255,255,255,0.85); font-size: 13px;">Assigned by {_esc(assigned_by_name)}</p>
     </div>
     <div style="padding: 26px 24px;">
-      <p style="margin: 0 0 14px; font-size: 15px; color: #f1f5f9;">Dear <strong>Prof. {faculty_name}</strong>,</p>
+      <p style="margin: 0 0 14px; font-size: 15px; color: #f1f5f9;">Dear <strong>Prof. {_esc(faculty_name)}</strong>,</p>
       <p style="margin: 0 0 18px; font-size: 14px; color: #cbd5e1; line-height: 1.5;">
-        You have been assigned a new administrative task by <strong>{assigned_by_name}</strong>. Please review the assignment details below:
+        You have been assigned a new administrative task by <strong>{_esc(assigned_by_name)}</strong>. Please review the assignment details below:
       </p>
 
       <div style="background: #0f172a; padding: 18px; border-radius: 12px; margin-bottom: 20px; border: 1px solid #334155;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
-          <tr><td style="padding: 6px 0; color: #94a3b8; width: 120px;">Task Title:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 700;">{task_title}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8; vertical-align: top;">Description:</td><td style="padding: 6px 0; color: #cbd5e1; line-height: 1.4;">{description}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8; width: 120px;">Task Title:</td><td style="padding: 6px 0; color: #f8fafc; font-weight: 700;">{_esc(task_title)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8; vertical-align: top;">Description:</td><td style="padding: 6px 0; color: #cbd5e1; line-height: 1.4;">{_esc(description)}</td></tr>
           {event_row}
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Priority:</td><td style="padding: 6px 0; color: {p_color}; font-weight: 700; text-transform: uppercase;">{priority}</td></tr>
-          <tr><td style="padding: 6px 0; color: #94a3b8;">Deadline:</td><td style="padding: 6px 0; color: #34d399; font-weight: 600;">{deadline_str}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Priority:</td><td style="padding: 6px 0; color: {p_color}; font-weight: 700; text-transform: uppercase;">{_esc(priority)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #94a3b8;">Deadline:</td><td style="padding: 6px 0; color: #34d399; font-weight: 600;">{_esc(deadline_str)}</td></tr>
         </table>
       </div>
 
       <div style="text-align: center; margin-bottom: 22px;">
-        <a href="{link}" style="display: inline-block; background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%); color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-size: 14px; font-weight: 600; box-shadow: 0 4px 14px rgba(139, 92, 246, 0.4);">
+        <a href="{safe_link}" style="display: inline-block; background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%); color: #ffffff; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-size: 14px; font-weight: 600; box-shadow: 0 4px 14px rgba(139, 92, 246, 0.4);">
           Open Faculty Dashboard
         </a>
       </div>
@@ -833,13 +870,13 @@ def send_account_pending_approval_email(to_email: str, name: str, role: str) -> 
     subject = f"EventSphere Account Created — Waiting for {approver} Approval"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 500px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; padding: 28px 24px; text-align: center;">
     <h2 style="color: #38bdf8; margin-top: 0;">⏳ Account Awaiting Approval</h2>
-    <p style="color: #cbd5e1; font-size: 15px;">Hello <strong>{name}</strong>,</p>
+    <p style="color: #cbd5e1; font-size: 15px;">Hello <strong>{_esc(name)}</strong>,</p>
     <p style="color: #94a3b8; font-size: 14px; line-height: 1.55;">
-      Your email has been successfully verified! Your <strong>{role_str}</strong> account registration is currently waiting for approval by your <strong>{approver}</strong>.
+      Your email has been successfully verified! Your <strong>{_esc(role_str)}</strong> account registration is currently waiting for approval by your <strong>{_esc(approver)}</strong>.
     </p>
     <div style="background: #0f172a; padding: 14px; border-radius: 10px; margin: 18px 0; border: 1px solid #334155;">
       <p style="margin: 0; font-size: 13px; color: #cbd5e1;">Status: <strong style="color: #fbbf24;">Pending Approval</strong></p>
@@ -880,18 +917,18 @@ def send_student_approved_email(to_email: str, name: str, uucms_id: Optional[str
         Your Student Account Has Been Approved!
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Hello <strong style="color: #f1f5f9;">{name}</strong>,<br>
+        Hello <strong style="color: #f1f5f9;">{_esc(name)}</strong>,<br>
         Great news! Your EventSphere student registration has been successfully verified and approved by the faculty coordinators.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px 20px; border: 1px solid #334155; margin-bottom: 22px;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Student Name:</td>
-            <td style="color: #f1f5f9; font-weight: 600; text-align: right; padding: 4px 0;">{name}</td>
+            <td style="color: #f1f5f9; font-weight: 600; text-align: right; padding: 4px 0;">{_esc(name)}</td>
           </tr>
           <tr>
             <td style="color: #64748b; padding: 4px 0;">UUCMS ID:</td>
-            <td style="color: #38bdf8; font-family: monospace; font-weight: 600; text-align: right; padding: 4px 0;">{uucms_display}</td>
+            <td style="color: #38bdf8; font-family: monospace; font-weight: 600; text-align: right; padding: 4px 0;">{_esc(uucms_display)}</td>
           </tr>
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Approval Status:</td>
@@ -948,7 +985,7 @@ def send_student_rejected_email(to_email: str, name: str, reason: Optional[str] 
         Update Regarding Your Student Account
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Hello <strong style="color: #f1f5f9;">{name}</strong>,<br>
+        Hello <strong style="color: #f1f5f9;">{_esc(name)}</strong>,<br>
         Your application for an EventSphere student account was reviewed by faculty coordinators and could not be approved at this time.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px 20px; border: 1px solid #334155; margin-bottom: 22px;">
@@ -956,7 +993,7 @@ def send_student_rejected_email(to_email: str, name: str, reason: Optional[str] 
           REASON FOR REJECTION:
         </p>
         <p style="margin: 0; font-size: 14px; color: #f87171; font-weight: 500; line-height: 1.5;">
-          {reason_txt}
+          {_esc(reason_txt)}
         </p>
       </div>
       <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid #334155; padding: 14px 16px; border-radius: 8px;">
@@ -1005,18 +1042,18 @@ def send_faculty_approved_email(to_email: str, name: str, faculty_id: Optional[s
         Your Faculty Account Has Been Approved!
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Dear <strong style="color: #f1f5f9;">Prof. {name}</strong>,<br>
+        Dear <strong style="color: #f1f5f9;">Prof. {_esc(name)}</strong>,<br>
         Your EventSphere Faculty Coordinator account has been verified and approved by the System Administrator.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px 20px; border: 1px solid #334155; margin-bottom: 22px;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Faculty Name:</td>
-            <td style="color: #f1f5f9; font-weight: 600; text-align: right; padding: 4px 0;">{name}</td>
+            <td style="color: #f1f5f9; font-weight: 600; text-align: right; padding: 4px 0;">{_esc(name)}</td>
           </tr>
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Faculty ID:</td>
-            <td style="color: #38bdf8; font-family: monospace; font-weight: 600; text-align: right; padding: 4px 0;">{fac_id_display}</td>
+            <td style="color: #38bdf8; font-family: monospace; font-weight: 600; text-align: right; padding: 4px 0;">{_esc(fac_id_display)}</td>
           </tr>
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Approval Status:</td>
@@ -1073,7 +1110,7 @@ def send_faculty_rejected_email(to_email: str, name: str, reason: Optional[str] 
         Update Regarding Your Faculty Account
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Dear <strong style="color: #f1f5f9;">Prof. {name}</strong>,<br>
+        Dear <strong style="color: #f1f5f9;">Prof. {_esc(name)}</strong>,<br>
         Your application for an EventSphere Faculty Coordinator account was reviewed by the System Administrator and could not be approved at this time.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px 20px; border: 1px solid #334155; margin-bottom: 22px;">
@@ -1081,7 +1118,7 @@ def send_faculty_rejected_email(to_email: str, name: str, reason: Optional[str] 
           REASON FOR REJECTION:
         </p>
         <p style="margin: 0; font-size: 14px; color: #f87171; font-weight: 500; line-height: 1.5;">
-          {reason_txt}
+          {_esc(reason_txt)}
         </p>
       </div>
       <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid #334155; padding: 14px 16px; border-radius: 8px;">
@@ -1108,15 +1145,15 @@ def send_admin_new_faculty_alert_email(admin_email: str, faculty_name: str, facu
     dept_str = department or "Not Specified"
     html = f"""<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>{subject}</title></head>
+<head><meta charset="utf-8"><title>{_esc(subject)}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #0f172a; margin: 0; padding: 24px 16px; color: #f8fafc;">
   <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border-radius: 16px; border: 1px solid #334155; padding: 28px 24px;">
     <h2 style="color: #fbbf24; margin-top: 0; text-align: center;">⚠️ Faculty Approval Required</h2>
     <p style="color: #cbd5e1; font-size: 14px;">A new faculty member has verified their email and is awaiting admin approval:</p>
     <div style="background: #0f172a; padding: 16px; border-radius: 10px; border: 1px solid #334155; font-size: 13.5px; margin: 16px 0;">
-      <p style="margin: 4px 0; color: #cbd5e1;"><strong>Name:</strong> {faculty_name}</p>
-      <p style="margin: 4px 0; color: #cbd5e1;"><strong>Email:</strong> {faculty_email}</p>
-      <p style="margin: 4px 0; color: #cbd5e1;"><strong>Department:</strong> {dept_str}</p>
+      <p style="margin: 4px 0; color: #cbd5e1;"><strong>Name:</strong> {_esc(faculty_name)}</p>
+      <p style="margin: 4px 0; color: #cbd5e1;"><strong>Email:</strong> {_esc(faculty_email)}</p>
+      <p style="margin: 4px 0; color: #cbd5e1;"><strong>Department:</strong> {_esc(dept_str)}</p>
     </div>
     <div style="text-align: center; margin-top: 20px;">
       <a href="{admin_url}" style="background: #3b82f6; color: #ffffff; text-decoration: none; padding: 11px 24px; border-radius: 8px; font-weight: 600; display: inline-block;">
@@ -1158,18 +1195,18 @@ def send_volunteer_approved_email(to_email: str, name: str, volunteer_id: Option
         Your Volunteer Account Has Been Approved!
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Hello <strong style="color: #f1f5f9;">{name}</strong>,<br>
+        Hello <strong style="color: #f1f5f9;">{_esc(name)}</strong>,<br>
         Great news! Your EventSphere volunteer account has been verified and approved by the faculty coordinators.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px 20px; border: 1px solid #334155; margin-bottom: 22px;">
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Volunteer Name:</td>
-            <td style="color: #f1f5f9; font-weight: 600; text-align: right; padding: 4px 0;">{name}</td>
+            <td style="color: #f1f5f9; font-weight: 600; text-align: right; padding: 4px 0;">{_esc(name)}</td>
           </tr>
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Volunteer ID:</td>
-            <td style="color: #38bdf8; font-family: monospace; font-weight: 600; text-align: right; padding: 4px 0;">{vol_id_display}</td>
+            <td style="color: #38bdf8; font-family: monospace; font-weight: 600; text-align: right; padding: 4px 0;">{_esc(vol_id_display)}</td>
           </tr>
           <tr>
             <td style="color: #64748b; padding: 4px 0;">Approval Status:</td>
@@ -1226,7 +1263,7 @@ def send_volunteer_rejected_email(to_email: str, name: str, reason: Optional[str
         EventSphere Volunteer Account Update
       </h2>
       <p style="margin: 0 0 20px; font-size: 14.5px; line-height: 1.6; color: #94a3b8;">
-        Hello <strong style="color: #f1f5f9;">{name}</strong>,<br>
+        Hello <strong style="color: #f1f5f9;">{_esc(name)}</strong>,<br>
         Your application for an EventSphere volunteer account was reviewed by faculty coordinators and could not be approved at this time.
       </p>
       <div style="background: #0f172a; border-radius: 12px; padding: 18px 20px; border: 1px solid #334155; margin-bottom: 22px;">
@@ -1234,7 +1271,7 @@ def send_volunteer_rejected_email(to_email: str, name: str, reason: Optional[str
           REASON FOR REJECTION:
         </p>
         <p style="margin: 0; font-size: 14px; color: #f87171; font-weight: 500; line-height: 1.5;">
-          {reason_txt}
+          {_esc(reason_txt)}
         </p>
       </div>
       <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid #334155; padding: 14px 16px; border-radius: 8px;">

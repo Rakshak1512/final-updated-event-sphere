@@ -1,7 +1,8 @@
-from typing import List, Optional, Dict
-from pydantic import BaseModel
-from fastapi import APIRouter, Depends, status
+from typing import List, Optional, Literal
+from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
 
+from app.core.rate_limit import rate_limit_dep
 from app.dependencies import get_current_user_optional
 from app.models.user import User
 from app.services.chatbot_service import get_chatbot_response
@@ -10,13 +11,13 @@ router = APIRouter(prefix="/api/chatbot", tags=["Chatbot"])
 
 
 class ChatMessage(BaseModel):
-    role: str
-    content: str
+    role: Literal["user", "assistant", "model"]
+    content: str = Field(..., min_length=1, max_length=2000)
 
 
 class ChatRequest(BaseModel):
-    message: str
-    history: Optional[List[ChatMessage]] = []
+    message: str = Field(..., min_length=1, max_length=1000)
+    history: Optional[List[ChatMessage]] = Field(default_factory=list, max_length=10)
 
 
 class ChatResponse(BaseModel):
@@ -24,7 +25,7 @@ class ChatResponse(BaseModel):
     suggestions: List[str] = []
 
 
-@router.post("/ask", response_model=ChatResponse)
+@router.post("/ask", response_model=ChatResponse, dependencies=[Depends(rate_limit_dep("chatbot_ask", 20, 60))])
 def ask_chatbot(
     payload: ChatRequest,
     current_user: Optional[User] = Depends(get_current_user_optional),

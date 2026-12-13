@@ -1,12 +1,14 @@
 import base64
 import logging
 import os
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from app.core.config import settings
+from app.core.rate_limit import rate_limit_dep
 from app.db import firestore_service as db_service
 from app.dependencies import require_role
 from app.models.notification import NotificationType
@@ -77,7 +79,7 @@ def generate_certificate_preview_endpoint(
     )
 
 
-@router.post("/auto-generate", response_model=CertificateOut, status_code=status.HTTP_201_CREATED)
+@router.post("/auto-generate", response_model=CertificateOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit_dep("cert_gen", 20, 60))])
 def auto_generate_certificate_endpoint(
     payload: CertificateAutoGenerateRequest,
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),
@@ -138,7 +140,8 @@ def auto_generate_certificate_endpoint(
         score_or_remarks=payload.score_or_remarks,
     )
 
-    filename = f"cert_ESP_{cert_id:06d}_{clean_reg}.pdf"
+    safe_reg = re.sub(r"[^A-Za-z0-9_-]", "_", clean_reg)[:40] or "student"
+    filename = f"cert_ESP_{cert_id:06d}_{safe_reg}.pdf"
     rel_path = f"certificates/{filename}"
     local_abs = os.path.join(settings.upload_dir_abs, rel_path)
     os.makedirs(os.path.dirname(local_abs), exist_ok=True)
@@ -198,12 +201,12 @@ def auto_generate_certificate_endpoint(
 
 @router.post("", response_model=CertificateOut, status_code=status.HTTP_201_CREATED)
 async def upload_certificate(
-    registration_number: str = Form(...),
-    title: str = Form(...),
-    event_id: Optional[int] = Form(None),
-    award_standing: Optional[str] = Form(None),
-    achievement_wording: Optional[str] = Form(None),
-    score_or_remarks: Optional[str] = Form(None),
+    registration_number: str = Form(..., min_length=1, max_length=50),
+    title: str = Form(..., min_length=1, max_length=200),
+    event_id: Optional[int] = Form(None, ge=1),
+    award_standing: Optional[str] = Form(None, max_length=120),
+    achievement_wording: Optional[str] = Form(None, max_length=300),
+    score_or_remarks: Optional[str] = Form(None, max_length=300),
     file: UploadFile = File(...),
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),
 ):
