@@ -112,6 +112,7 @@ def invalidate_user_caches(user_id=None):
     """Safely flush user lookups upon user updates."""
     cache.clear_prefix("all_users")
     cache.clear_prefix("faculty_users")
+    cache.clear_prefix("faculty_stats")
     cache.clear_prefix("admin_summary")
     if user_id is not None:
         cache.delete(f"user:{user_id}")
@@ -1879,12 +1880,28 @@ def get_certificates_by_faculty(uploaded_by: int) -> List[Certificate]:
 
 
 def get_all_certificates(limit: int = 500) -> List[Certificate]:
-    """Return institutional certificates across all issuers for admin reporting."""
+    """Return institutional certificates across all issuers for admin reporting using batched enrichment."""
     db = get_firestore_db()
     docs = db.collection("certificates").limit(limit).stream()
     certs = [c for d in docs if (c := Certificate.from_dict(d.to_dict())) is not None]
-    for c in certs:
-        _enrich_certificate(c)
+    if certs:
+        users_by_reg = {
+            (u.registration_number or "").strip(): u
+            for u in get_all_users()
+            if u.registration_number
+        }
+        events_by_id = {int(e.id): e for e in get_all_events()}
+        for c in certs:
+            if (not c.student_name or not c.department) and c.registration_number:
+                st = users_by_reg.get(str(c.registration_number).strip())
+                if st:
+                    c.student_name = c.student_name or st.name
+                    c.department = c.department or st.department
+                    c.student_id = c.student_id or st.id
+            if not c.event_title and c.event_id:
+                ev = events_by_id.get(int(c.event_id))
+                if ev:
+                    c.event_title = ev.title
     certs.sort(key=lambda c: c.uploaded_at, reverse=True)
     return certs
 
@@ -3588,6 +3605,10 @@ def get_all_faculty_with_stats() -> List[dict]:
     Returns list of all faculty members enriched with their active task counts,
     events created count, and contact details for real-time admin view.
     """
+    cached = cache.get("faculty_stats")
+    if cached is not None:
+        return cached
+
     db = get_firestore_db()
     faculties = get_all_faculty_members()
 
@@ -3632,6 +3653,7 @@ def get_all_faculty_with_stats() -> List[dict]:
             "events_organized_count": len(fac_events),
         })
 
+    cache.set("faculty_stats", results, ttl_seconds=10.0)
     return results
 
 

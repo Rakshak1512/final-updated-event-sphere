@@ -15,6 +15,7 @@ import {
   FiTrendingUp,
   FiSearch,
   FiRefreshCw,
+  FiCheckSquare,
 } from "react-icons/fi";
 import toast from "react-hot-toast";
 import { eventService } from "../../api/services.js";
