@@ -31,6 +31,7 @@ const FacultyRegistrations = lazy(() => import("./pages/faculty/Registrations.js
 const ManageRegistrations = lazy(() => import("./pages/faculty/ManageRegistrations.jsx"));
 const ManageCertificates = lazy(() => import("./pages/faculty/ManageCertificates.jsx"));
 const FacultyResults = lazy(() => import("./pages/faculty/Results.jsx"));
+const FacultyReviews = lazy(() => import("./pages/faculty/Reviews.jsx"));
 const AssignedTasks = lazy(() => import("./pages/faculty/AssignedTasks.jsx"));
 
 const AdminDashboard = lazy(() => import("./pages/admin/Dashboard.jsx"));
@@ -87,6 +88,7 @@ export default function App() {
             <Route path="dashboard" element={<StudentDashboard />} />
             <Route path="events" element={<EventsBrowse embedded={true} />} />
             <Route path="events/:id" element={<EventDetail embedded={true} />} />
+            <Route path="reviews" element={<FacultyReviews />} />
             <Route path="my-registrations" element={<MyRegistrations />} />
             <Route path="registrations" element={<Navigate to="my-registrations" replace />} />
             <Route path="certificates" element={<StudentCertificates />} />
@@ -106,6 +108,8 @@ export default function App() {
             <Route path="approvals" element={<FacultyStudentApprovals />} />
             <Route path="events" element={<ManageEvents />} />
             <Route path="events/:id" element={<EventDetail embedded={true} />} />
+            <Route path="events/:id/report" element={<EventReviewReport />} />
+            <Route path="reviews" element={<FacultyReviews />} />
             <Route path="registrations" element={<FacultyRegistrations />} />
             <Route path="registration-reports" element={<ManageRegistrations />} />
             <Route path="reports" element={<ManageRegistrations />} />
@@ -125,14 +129,19 @@ export default function App() {
             <Route path="dashboard" element={<AdminDashboard />} />
             <Route path="analytics" element={<AdminAnalyticsDashboard />} />
             <Route path="faculty-approvals" element={<AdminFacultyApprovals />} />
+            <Route path="student-approvals" element={<FacultyStudentApprovals />} />
+            <Route path="volunteer-approvals" element={<FacultyVolunteerApprovals />} />
             <Route path="approvals" element={<AdminFacultyApprovals />} />
             <Route path="faculty" element={<FacultyList />} />
             <Route path="assignments" element={<AdminAssignments />} />
             <Route path="events" element={<ManageEvents />} />
             <Route path="events/:id" element={<EventDetail embedded={true} />} />
             <Route path="events/:id/report" element={<EventReviewReport />} />
+            <Route path="reviews" element={<FacultyReviews />} />
             <Route path="registrations" element={<FacultyRegistrations />} />
             <Route path="registration-reports" element={<ManageRegistrations />} />
+            <Route path="results" element={<FacultyResults />} />
+            <Route path="certificates" element={<ManageCertificates />} />
             <Route path="reports" element={<AdminReports />} />
             <Route path="notifications" element={<Notifications />} />
             <Route path="profile" element={<Profile />} />

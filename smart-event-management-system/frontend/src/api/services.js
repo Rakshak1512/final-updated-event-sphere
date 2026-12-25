@@ -261,7 +261,7 @@ export const volunteerService = {
 export const feedbackService = {
   submit: (payload) => api.post("/feedback", payload),
   getEventFeedback: (eventId) => api.get(`/feedback/event/${eventId}`),
-  getFacultyFeedbacks: () => api.get("/feedback/faculty"),
+  getFacultyFeedbacks: (params) => api.get("/feedback/faculty", { params }),
   getMyFeedbacks: () => api.get("/feedback/my"),
 };
 

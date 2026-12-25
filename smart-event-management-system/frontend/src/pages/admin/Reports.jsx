@@ -10,6 +10,9 @@ import {
   FiCheckCircle,
   FiSliders,
   FiEye,
+  FiShield,
+  FiStar,
+  FiUploadCloud,
 } from "react-icons/fi";
 import { motion } from "framer-motion";
 import PageTransition from "../../components/common/PageTransition.jsx";
@@ -17,26 +20,52 @@ import ReportConfigModal from "../../components/reports/ReportConfigModal.jsx";
 import EventReportModal from "../../components/events/EventReportModal.jsx";
 import {
   adminService,
+  certificateService,
   eventService,
+  facultyApprovalService,
+  feedbackService,
   registrationService,
   resultService,
+  volunteerApprovalService,
 } from "../../api/services.js";
 import { formatDate } from "../../utils/format.js";
 import { generateCustomReportPDF } from "../../utils/pdfReportGenerator.js";
+import { useRealtime } from "../../context/RealtimeContext.jsx";
 
 export default function AdminReports() {
+  const { addListener } = useRealtime();
   const [downloading, setDownloading] = useState({});
   const [activeConfigReport, setActiveConfigReport] = useState(null);
   const [eventsList, setEventsList] = useState([]);
-  const [selectedEventReport, setSelectedEventReport] = useState(null);
+  const [selectedEventId, setSelectedEventId] = useState("");
+  const [eventModalOpen, setEventModalOpen] = useState(false);
 
-  // Load events for event selector
+  const selectedEventReport = eventsList.find((item) => String(item.id) === String(selectedEventId)) || null;
+
+  // Load events for event selector and keep refreshed in real time
   useEffect(() => {
-    eventService
-      .list({ page: 1, page_size: 500 })
-      .then(({ data }) => setEventsList(data.items || []))
-      .catch((err) => console.log("Failed to load events for reports filter:", err));
-  }, []);
+    const loadEvents = () => {
+      eventService
+        .list({ page: 1, page_size: 500 })
+        .then(({ data }) => setEventsList(data.items || []))
+        .catch((err) => console.log("Failed to load events for reports filter:", err));
+    };
+    loadEvents();
+    const remove = addListener((msg) => {
+      if (
+        msg.type === "EVENT_CREATED" ||
+        msg.type === "EVENT_UPDATED" ||
+        msg.type === "EVENT_DELETED" ||
+        msg.type === "REGISTRATION_CREATED" ||
+        msg.type === "FEEDBACK_UPDATED" ||
+        msg.type === "RESULT_UPDATED" ||
+        msg.type === "CERTIFICATE_UPDATED"
+      ) {
+        loadEvents();
+      }
+    });
+    return () => remove();
+  }, [addListener]);
 
   // -------------------------------------------------------------
   // REPORT 1: FACULTY DIRECTORY
@@ -294,15 +323,15 @@ export default function AdminReports() {
       events = events.filter((e) => String(e.id) === String(config.selectedEventId));
     }
 
-    let allRegs = [];
-    for (const ev of events) {
-      try {
-        const { data: regs } = await registrationService.forEvent(ev.id);
-        (regs || []).forEach((r) => {
-          allRegs.push({ ...r, eventTitle: ev.title, eventCategory: ev.category });
-        });
-      } catch (e) {}
-    }
+    const regResponses = await Promise.all(
+      events.map((ev) =>
+        registrationService
+          .forEvent(ev.id)
+          .then(({ data: regs }) => (regs || []).map((r) => ({ ...r, eventTitle: ev.title, eventCategory: ev.category })))
+          .catch(() => [])
+      )
+    );
+    let allRegs = regResponses.flat();
 
     // Status filter
     if (config.statusFilter && config.statusFilter !== "all") {
@@ -382,18 +411,19 @@ export default function AdminReports() {
       events = events.filter((e) => String(e.id) === String(config.selectedEventId));
     }
 
-    let allAttended = [];
-    for (const ev of events) {
-      try {
-        const { data: regs } = await registrationService.forEvent(ev.id);
-        const attended = (regs || []).filter(
-          (r) => r.status === "attended" || r.status === "completed" || Boolean(r.checked_in_at)
-        );
-        attended.forEach((r) => {
-          allAttended.push({ ...r, eventTitle: ev.title });
-        });
-      } catch (e) {}
-    }
+    const attResponses = await Promise.all(
+      events.map((ev) =>
+        registrationService
+          .forEvent(ev.id)
+          .then(({ data: regs }) =>
+            (regs || [])
+              .filter((r) => r.status === "attended" || r.status === "completed" || Boolean(r.checked_in_at))
+              .map((r) => ({ ...r, eventTitle: ev.title }))
+          )
+          .catch(() => [])
+      )
+    );
+    let allAttended = attResponses.flat();
 
     // Date range
     if (config.startDate) {
@@ -464,15 +494,15 @@ export default function AdminReports() {
       events = events.filter((e) => String(e.id) === String(config.selectedEventId));
     }
 
-    let allResults = [];
-    for (const ev of events) {
-      try {
-        const { data: resList } = await resultService.forEvent(ev.id);
-        (resList || []).forEach((res) => {
-          allResults.push({ ...res, eventTitle: ev.title });
-        });
-      } catch (e) {}
-    }
+    const resultResponses = await Promise.all(
+      events.map((ev) =>
+        resultService
+          .forEvent(ev.id)
+          .then(({ data: resList }) => (resList || []).map((res) => ({ ...res, eventTitle: ev.title })))
+          .catch(() => [])
+      )
+    );
+    const allResults = resultResponses.flat();
 
     const activeColDefs = resultsColumns.filter((c) => config.selectedColumns.includes(c.key));
     const headers = activeColDefs.map((c) => c.label);
@@ -506,6 +536,213 @@ export default function AdminReports() {
         { label: "Total Awardees", value: `${allResults.length} Positions` },
       ],
     };
+  };
+
+  // -------------------------------------------------------------
+  // REPORT 7: FACULTY APPROVALS ROSTER
+  // -------------------------------------------------------------
+  const approvalRosterColumns = [
+    { key: "reg_no", label: "ID / Register No" },
+    { key: "name", label: "Full Name" },
+    { key: "email", label: "Email" },
+    { key: "department", label: "Department" },
+    { key: "approval_status", label: "Approval Status" },
+    { key: "created_at", label: "Registered On" },
+  ];
+
+  const approvalStatuses = [
+    { value: "APPROVED", label: "Approved" },
+    { value: "PENDING", label: "Pending" },
+    { value: "REJECTED", label: "Rejected" },
+  ];
+
+  const buildRosterReport = async (list, roleLabel, config, statsObj) => {
+    let users = [...(list || [])];
+    if (config.statusFilter && config.statusFilter !== "all") {
+      users = users.filter((u) => (u.approval_status || "PENDING").toUpperCase() === config.statusFilter.toUpperCase());
+    }
+    if (config.startDate) {
+      users = users.filter((u) => u.created_at && new Date(u.created_at) >= new Date(config.startDate));
+    }
+    if (config.endDate) {
+      users = users.filter((u) => u.created_at && new Date(u.created_at) <= new Date(config.endDate + "T23:59:59"));
+    }
+    const activeCols = approvalRosterColumns.filter((c) => config.selectedColumns.includes(c.key));
+    const headers = activeCols.map((c) => c.label);
+    const rows = users.map((u) => {
+      const map = {
+        reg_no: u.registration_number || `${roleLabel.slice(0, 3).toUpperCase()}-${u.id}`,
+        name: u.name || roleLabel,
+        email: u.email || "N/A",
+        department: u.department || "General",
+        approval_status: (u.approval_status || "PENDING").toUpperCase(),
+        created_at: u.created_at ? formatDate(u.created_at) : "—",
+      };
+      return activeCols.map((c) => map[c.key]);
+    });
+    return {
+      headers,
+      rows,
+      summaryCards: [
+        { label: `Total ${roleLabel}s`, value: statsObj?.total_count ?? users.length, color: [79, 70, 229] },
+        { label: "Approved", value: statsObj?.approved_count ?? users.filter((u) => u.approval_status === "APPROVED").length, color: [16, 185, 129] },
+        { label: "Pending", value: statsObj?.pending_count ?? users.filter((u) => (u.approval_status || "PENDING") === "PENDING").length, color: [245, 158, 11] },
+        { label: "Rejected", value: statsObj?.rejected_count ?? users.filter((u) => u.approval_status === "REJECTED").length, color: [239, 68, 68] },
+      ],
+      metadata: [
+        { label: "Approval Filter", value: (config.statusFilter || "all").toUpperCase() },
+        { label: "Records Exported", value: `${users.length} ${roleLabel}s` },
+      ],
+    };
+  };
+
+  const fetchFacultyApprovalsReportData = async (config) => {
+    const { data } = await adminService.facultyApprovals();
+    return buildRosterReport(data?.faculty || [], "Faculty", config, data);
+  };
+
+  const fetchStudentApprovalsReportData = async (config) => {
+    const { data } = await facultyApprovalService.studentApprovals();
+    return buildRosterReport(data?.students || [], "Student", config, data);
+  };
+
+  const fetchVolunteerApprovalsReportData = async (config) => {
+    const { data } = await volunteerApprovalService.volunteerApprovals();
+    return buildRosterReport(data?.volunteers || [], "Volunteer", config, data);
+  };
+
+  // -------------------------------------------------------------
+  // REPORT 10: ISSUED CERTIFICATES LEDGER
+  // -------------------------------------------------------------
+  const certificateColumns = [
+    { key: "id", label: "Cert ID" },
+    { key: "student_name", label: "Recipient" },
+    { key: "reg_no", label: "Register No" },
+    { key: "event_title", label: "Event" },
+    { key: "title", label: "Certificate Title" },
+    { key: "award_standing", label: "Standing" },
+    { key: "mode", label: "Issuance Mode" },
+    { key: "uploaded_at", label: "Issued Date" },
+  ];
+
+  const fetchCertificatesReportData = async (config) => {
+    const { data } = await certificateService.facultyUploaded();
+    let certs = data || [];
+    if (config.selectedEventId && config.selectedEventId !== "all") {
+      certs = certs.filter((c) => String(c.event_id) === String(config.selectedEventId));
+    }
+    if (config.startDate) {
+      certs = certs.filter((c) => c.uploaded_at && new Date(c.uploaded_at) >= new Date(config.startDate));
+    }
+    if (config.endDate) {
+      certs = certs.filter((c) => c.uploaded_at && new Date(c.uploaded_at) <= new Date(config.endDate + "T23:59:59"));
+    }
+    const activeCols = certificateColumns.filter((c) => config.selectedColumns.includes(c.key));
+    const headers = activeCols.map((c) => c.label);
+    const rows = certs.map((c) => {
+      const map = {
+        id: `ESP-${String(c.id).padStart(4, "0")}`,
+        student_name: c.student_name || "Student",
+        reg_no: c.registration_number || "N/A",
+        event_title: c.event_title || "Campus Event",
+        title: c.title || "Certificate",
+        award_standing: c.award_standing || "Participation",
+        mode: (c.certificate_issuance_mode || "auto").toUpperCase(),
+        uploaded_at: c.uploaded_at ? formatDate(c.uploaded_at) : "—",
+      };
+      return activeCols.map((col) => map[col.key]);
+    });
+    return {
+      headers,
+      rows,
+      summaryCards: [
+        { label: "Total Certificates", value: certs.length, color: [79, 70, 229] },
+        { label: "Auto-Generated", value: certs.filter((c) => c.certificate_issuance_mode !== "upload").length, color: [16, 185, 129] },
+      ],
+      metadata: [
+        { label: "Scope", value: "All Issued Certificates" },
+        { label: "Records", value: `${certs.length} Certificates` },
+      ],
+    };
+  };
+
+  // -------------------------------------------------------------
+  // REPORT 11: EVENT REVIEWS & PARTICIPANT FEEDBACK
+  // -------------------------------------------------------------
+  const reviewsColumns = [
+    { key: "event_title", label: "Event Title" },
+    { key: "student_name", label: "Student Name" },
+    { key: "reg_no", label: "Register No" },
+    { key: "rating", label: "Rating" },
+    { key: "comment", label: "Participant Comment" },
+    { key: "created_at", label: "Submitted At" },
+  ];
+
+  const reviewRatingStatuses = [
+    { value: "5", label: "5 Stars" },
+    { value: "4", label: "4 Stars" },
+    { value: "3", label: "3 Stars" },
+    { value: "2", label: "2 Stars" },
+    { value: "1", label: "1 Star" },
+  ];
+
+  const fetchReviewsReportData = async (config) => {
+    const { data } = await feedbackService.getFacultyFeedbacks();
+    let reviews = data?.recent_feedback || [];
+    if (config.selectedEventId && config.selectedEventId !== "all") {
+      reviews = reviews.filter((r) => String(r.event_id) === String(config.selectedEventId));
+    }
+    if (config.statusFilter && config.statusFilter !== "all") {
+      reviews = reviews.filter((r) => String(r.rating) === String(config.statusFilter));
+    }
+    if (config.startDate) {
+      reviews = reviews.filter((r) => r.created_at && new Date(r.created_at) >= new Date(config.startDate));
+    }
+    if (config.endDate) {
+      reviews = reviews.filter((r) => r.created_at && new Date(r.created_at) <= new Date(config.endDate + "T23:59:59"));
+    }
+    const activeCols = reviewsColumns.filter((c) => config.selectedColumns.includes(c.key));
+    const headers = activeCols.map((c) => c.label);
+    const rows = reviews.map((r) => {
+      const map = {
+        event_title: r.event_title || `Event #${r.event_id}`,
+        student_name: r.student_name || "Verified Student",
+        reg_no: r.student_reg_no || "N/A",
+        rating: `${r.rating}/5 ★`,
+        comment: r.comment || r.comments || "No written comment provided.",
+        created_at: r.created_at ? formatDate(r.created_at) : "—",
+      };
+      return activeCols.map((c) => map[c.key]);
+    });
+    const avg = reviews.length > 0 ? (reviews.reduce((a, r) => a + (Number(r.rating) || 0), 0) / reviews.length).toFixed(2) : "0.00";
+    return {
+      headers,
+      rows,
+      summaryCards: [
+        { label: "Total Reviews", value: reviews.length, color: [79, 70, 229] },
+        { label: "Average Rating", value: `${avg} / 5.0`, color: [245, 158, 11] },
+      ],
+      metadata: [
+        { label: "Event Filter", value: config.selectedEventId === "all" ? "All Events" : `Event #${config.selectedEventId}` },
+        { label: "Total Feedbacks", value: `${reviews.length} Reviews` },
+      ],
+    };
+  };
+
+  // Official Backend ReportLab Roster PDF Shortcut Handler
+  const handleRosterPdf = async (domain, statusType) => {
+    const key = `${domain}_${statusType}`;
+    setDownloading((prev) => ({ ...prev, [key]: true }));
+    try {
+      if (domain === "faculty") await adminService.downloadFacultyPdf(statusType);
+      else if (domain === "students") await facultyApprovalService.downloadStudentPdf(statusType);
+      else if (domain === "volunteers") await volunteerApprovalService.downloadVolunteerPdf(statusType);
+      toast.success(`Official ${statusType.toUpperCase()} ${domain} PDF downloaded!`);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || `Failed to download ${domain} PDF.`);
+    } finally {
+      setDownloading((prev) => ({ ...prev, [key]: false }));
+    }
   };
 
   // Quick Direct PDF Download Helper
@@ -612,6 +849,65 @@ export default function AdminReports() {
       availableColumns: resultsColumns,
       fetchDataFn: fetchResultsReportData,
     },
+    {
+      key: "reviews",
+      title: "Event Reviews & Participant Feedback Report",
+      desc: "Verified participant star ratings, feedback comments, sentiment scores, and event-wise review summaries.",
+      icon: FiStar,
+      color: "#eab308",
+      defaultTitle: "EventSphere Event Reviews & Feedback Report",
+      defaultSubtitle: "Verified Student Ratings & Feedback Ledger",
+      availableColumns: reviewsColumns,
+      availableStatuses: reviewRatingStatuses,
+      fetchDataFn: fetchReviewsReportData,
+    },
+    {
+      key: "students_roster",
+      title: "Student Approvals & Directory Report",
+      desc: "Full student directory with approval status (Pending, Approved, Rejected), department, and register numbers.",
+      icon: FiUsers,
+      color: "#3b82f6",
+      defaultTitle: "EventSphere Student Directory & Approvals Report",
+      defaultSubtitle: "Institutional Student Verification Ledger",
+      availableColumns: approvalRosterColumns,
+      availableStatuses: approvalStatuses,
+      fetchDataFn: fetchStudentApprovalsReportData,
+    },
+    {
+      key: "faculty_approvals",
+      title: "Faculty Approvals & Verification Report",
+      desc: "Faculty onboarding statuses across Pending, Approved, and Rejected coordinators with departments.",
+      icon: FiShield,
+      color: "#6366f1",
+      defaultTitle: "EventSphere Faculty Approvals Report",
+      defaultSubtitle: "Faculty Onboarding & Account Status Ledger",
+      availableColumns: approvalRosterColumns,
+      availableStatuses: approvalStatuses,
+      fetchDataFn: fetchFacultyApprovalsReportData,
+    },
+    {
+      key: "volunteers_roster",
+      title: "Volunteer Approvals & Directory Report",
+      desc: "Campus volunteer roster with approval status, department, and verification metadata.",
+      icon: FiCheckCircle,
+      color: "#14b8a6",
+      defaultTitle: "EventSphere Volunteer Directory & Approvals Report",
+      defaultSubtitle: "Volunteer Gate Coordination Ledger",
+      availableColumns: approvalRosterColumns,
+      availableStatuses: approvalStatuses,
+      fetchDataFn: fetchVolunteerApprovalsReportData,
+    },
+    {
+      key: "certificates",
+      title: "Issued Certificates Ledger Report",
+      desc: "Complete institutional ledger of auto-generated and uploaded certificates across all events and students.",
+      icon: FiUploadCloud,
+      color: "#a855f7",
+      defaultTitle: "EventSphere Issued Certificates Report",
+      defaultSubtitle: "Official Digital Credential Issuance Ledger",
+      availableColumns: certificateColumns,
+      fetchDataFn: fetchCertificatesReportData,
+    },
   ];
 
   return (
@@ -663,14 +959,13 @@ export default function AdminReports() {
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", width: "100%", maxWidth: 520 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", width: "100%", maxWidth: 620 }}>
             <select
               className="form-input"
               style={{ flex: 1, minWidth: 240, borderRadius: 10, padding: "9px 14px", background: "rgba(15, 23, 42, 0.8)" }}
-              value={selectedEventReport?.id || ""}
+              value={selectedEventId}
               onChange={(e) => {
-                const ev = eventsList.find((item) => String(item.id) === e.target.value);
-                setSelectedEventReport(ev || null);
+                setSelectedEventId(e.target.value);
               }}
             >
               <option value="">-- Select an Event to Inspect or Download PDF --</option>
@@ -682,17 +977,84 @@ export default function AdminReports() {
             </select>
 
             <button
+              type="button"
               className="btn btn-primary btn-sm"
               disabled={!selectedEventReport}
-              onClick={() => {
-                // Keep selectedEventReport active to open modal
-              }}
+              onClick={() => setEventModalOpen(true)}
               style={{ padding: "9px 18px", borderRadius: 10, display: "flex", alignItems: "center", gap: 6 }}
             >
-              <FiEye size={15} /> View & Download PDF
+              <FiEye size={15} /> Preview & View
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={!selectedEventReport || downloading.exec_pdf}
+              onClick={async () => {
+                if (!selectedEventReport) return;
+                setDownloading((p) => ({ ...p, exec_pdf: true }));
+                try {
+                  await eventService.downloadReportPdf(selectedEventReport.id, selectedEventReport.title);
+                  toast.success("Official Event PDF downloaded!");
+                } catch (err) {
+                  toast.error("Failed to download event PDF.");
+                } finally {
+                  setDownloading((p) => ({ ...p, exec_pdf: false }));
+                }
+              }}
+              style={{ padding: "9px 16px", borderRadius: 10, display: "flex", alignItems: "center", gap: 6 }}
+            >
+              <FiDownload size={15} /> {downloading.exec_pdf ? "Downloading..." : "Download PDF"}
             </button>
           </div>
         </div>
+      </div>
+
+      {/* OFFICIAL ROSTER QUICK PDF DOWNLOADS (STUDENTS / FACULTY / VOLUNTEERS) */}
+      <div
+        className="glass-card"
+        style={{
+          padding: "18px 22px",
+          marginBottom: 26,
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+          gap: 14,
+        }}
+      >
+        {[
+          { domain: "students", label: "Student Roster PDFs" },
+          { domain: "faculty", label: "Faculty Roster PDFs" },
+          { domain: "volunteers", label: "Volunteer Roster PDFs" },
+        ].map((grp) => (
+          <div
+            key={grp.domain}
+            style={{
+              padding: "12px 14px",
+              borderRadius: 14,
+              background: "var(--bg-base)",
+              border: "1px solid var(--border-color)",
+            }}
+          >
+            <div style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 8 }}>{grp.label}</div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {["all", "approved", "pending", "rejected"].map((st) => {
+                const dlKey = `${grp.domain}_${st}`;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    disabled={downloading[dlKey]}
+                    onClick={() => handleRosterPdf(grp.domain, st)}
+                    style={{ fontSize: 11.5, padding: "4px 10px", textTransform: "capitalize" }}
+                  >
+                    <FiDownload size={11} /> {downloading[dlKey] ? "..." : st}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
 
       <div className="grid-cards">
@@ -716,7 +1078,7 @@ export default function AdminReports() {
                   width: 48,
                   height: 48,
                   borderRadius: 14,
-                  background: `rgba(${rc.color === "#8b5cf6" ? "139, 92, 246" : rc.color === "#f59e0b" ? "245, 158, 11" : rc.color === "#0ea5e9" ? "14, 165, 233" : rc.color === "#22c55e" ? "34, 197, 94" : rc.color === "#ec4899" ? "236, 72, 153" : "217, 70, 239"}, 0.15)`,
+                  background: `${rc.color}24`,
                   color: rc.color,
                   display: "flex",
                   alignItems: "center",
@@ -797,10 +1159,10 @@ export default function AdminReports() {
 
       {/* Official Event Executive Report & PDF Modal */}
       <EventReportModal
-        isOpen={Boolean(selectedEventReport)}
+        isOpen={Boolean(selectedEventReport && eventModalOpen)}
         eventId={selectedEventReport?.id}
         eventTitle={selectedEventReport?.title}
-        onClose={() => setSelectedEventReport(null)}
+        onClose={() => setEventModalOpen(false)}
       />
     </PageTransition>
   );

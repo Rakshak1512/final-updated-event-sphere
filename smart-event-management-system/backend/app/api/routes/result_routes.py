@@ -7,6 +7,7 @@ from app.dependencies import require_role
 from app.models.notification import NotificationType
 from app.models.user import RoleEnum, User
 from app.schemas.result_schema import ResultCreate, ResultOut, ResultUpdate
+from app.services.websocket_manager import notify_clients_sync
 
 logger = logging.getLogger("app.results")
 router = APIRouter(prefix="/api/results", tags=["Event Results & Winners"])
@@ -57,6 +58,7 @@ def create_event_winner_result(
             type=NotificationType.general,
         )
 
+    notify_clients_sync({"type": "RESULT_UPDATED"}, event_id=str(payload.event_id))
     return result
 
 
@@ -72,6 +74,7 @@ def update_event_winner_result(
     updated = db_service.update_event_result(result_id, payload.dict(exclude_unset=True))
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Result record not found")
+    notify_clients_sync({"type": "RESULT_UPDATED"}, event_id=str(updated.event_id))
     return updated
 
 
@@ -86,4 +89,5 @@ def delete_event_winner_result(
     success = db_service.delete_event_result(result_id)
     if not success:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Result record not found")
+    notify_clients_sync({"type": "RESULT_UPDATED"})
     return {"message": "Result entry deleted successfully"}

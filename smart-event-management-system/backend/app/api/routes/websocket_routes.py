@@ -18,14 +18,16 @@ async def websocket_endpoint(websocket: WebSocket):
         return
 
     # Optional token validation (reject malformed/expired tokens if supplied)
+    user_id = None
     token = websocket.query_params.get("token")
     if token:
         payload = decode_token(token)
         if not payload or payload.get("type") != "access":
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
+        user_id = payload.get("sub")
 
-    await ws_manager.connect(websocket)
+    await ws_manager.connect(websocket, user_id=user_id)
     try:
         while True:
             data = await websocket.receive_text()

@@ -78,6 +78,17 @@ def _build_grounded_system_context(user: Optional[User], all_events: list, role:
         )
     events_text = "\n".join(events_summary) if events_summary else "No active campus events currently scheduled."
 
+    # Add live unread notifications summary for any authenticated user
+    notif_context = ""
+    if user and getattr(user, "id", None):
+        try:
+            unread_cnt = db_service.get_unread_notification_count(user.id)
+            recent_notifs = db_service.list_notifications(user.id)[:3]
+            notif_lines = [f"- [{('UNREAD' if not n.is_read else 'READ')}] {n.title}: {n.message}" for n in recent_notifs]
+            notif_context = f"\nLIVE NOTIFICATIONS ({unread_cnt} unread):\n" + ("\n".join(notif_lines) if notif_lines else "No notifications yet.") + "\n"
+        except Exception as e:
+            logger.debug("Error loading notification context: %s", e)
+
     # Role specific data
     role_data = ""
     if role == "student" and user:
@@ -96,6 +107,11 @@ def _build_grounded_system_context(user: Optional[User], all_events: list, role:
             if certs:
                 cert_lines = [f"- Certificate: '{c.title}' (ID: ESP-{c.id:06d}) issued on {c.issue_date or 'Recent'}" for c in certs]
                 role_data += "STUDENT'S AVAILABLE CERTIFICATES:\n" + "\n".join(cert_lines) + "\n"
+
+            my_fbs = db_service.get_student_feedbacks(user.id)
+            if my_fbs:
+                fb_lines = [f"- Reviewed Event #{fb.event_id}: {fb.rating}/5 stars" for fb in my_fbs[:5]]
+                role_data += "STUDENT'S SUBMITTED REVIEWS:\n" + "\n".join(fb_lines) + "\n"
         except Exception as e:
             logger.debug("Error building student chatbot context: %s", e)
 
@@ -108,18 +124,31 @@ def _build_grounded_system_context(user: Optional[User], all_events: list, role:
 
             pending_students = db_service.get_pending_students()
             role_data += f"PENDING STUDENT APPROVALS AWAITING FACULTY: {len(pending_students)} students.\n"
+
+            fb_sum = db_service.get_faculty_feedback_summary(user.id)
+            role_data += f"FACULTY EVENT REVIEWS: {fb_sum.get('total_responses', 0)} total reviews, average rating {fb_sum.get('average_rating', 0)}/5.\n"
         except Exception as e:
             logger.debug("Error building faculty chatbot context: %s", e)
 
     elif role == "volunteer" and user:
         try:
             dash = db_service.get_volunteer_dashboard_data(user)
-            role_data += f"VOLUNTEER STATS: Total Scanned: {dash.get('total_scanned', 0)}, Today Scanned: {dash.get('today_scanned', 0)}.\n"
+            role_data += f"VOLUNTEER STATS: Total Scanned: {dash.get('total_scanned', 0)}, Today Scanned: {dash.get('today_scanned', 0)}, Assigned Events: {len(dash.get('assigned_events', []))}.\n"
         except Exception as e:
             logger.debug("Error building volunteer chatbot context: %s", e)
 
     elif role == "admin":
-        role_data += "ADMINISTRATIVE ROLE: Full system oversight of faculty assignments, master reports, and user approvals.\n"
+        try:
+            all_faculty = db_service.get_all_faculty_with_stats()
+            all_assign = db_service.get_all_assignments()
+            fb_all = db_service.get_faculty_feedback_summary(user.id if user else 0, include_all=True)
+            role_data += (
+                f"ADMINISTRATIVE LIVE OVERVIEW: {len(all_faculty)} active faculty, "
+                f"{len(all_assign)} work assignments, {fb_all.get('total_responses', 0)} total participant reviews "
+                f"(avg {fb_all.get('average_rating', 0)}/5).\n"
+            )
+        except Exception:
+            role_data += "ADMINISTRATIVE ROLE: Full system oversight of faculty assignments, master reports, reviews, and user approvals.\n"
 
     system_prompt = f"""You are EventSphere AI, the dedicated, friendly, and authoritative campus event assistant for EventSphere (Smart Event Management System).
 
@@ -134,7 +163,7 @@ CURRENT AUTHENTICATED USER:
 CAMPUS EVENTS CATALOG:
 {events_text}
 
-{role_data}
+{role_data}{notif_context}
 
 SECURITY & DATA PRIVACY GUARDRAILS:
 1. NEVER disclose secret credentials, API keys (e.g. GEMINI_API_KEY, SMTP_PASSWORD, FIREBASE_PRIVATE_KEY), JWT secrets, database connection strings, passwords, OTPs, or password hashes.
@@ -320,29 +349,99 @@ def _database_grounded_fallback(user: Optional[User], message: str, history: Opt
             "suggestions": ["How does account approval work?", "What events are available?", "How do I register?"],
         }
 
-    # 5. Notifications & Alerts
-    if has_any(["notifications", "how do notifications work", "where are notifications", "alerts"]):
+    # 5. Live Notifications & Alerts
+    if has_any(["notification", "notifications", "unread", "alerts", "inbox"]):
+        if user and getattr(user, "id", None):
+            unread_cnt = db_service.get_unread_notification_count(user.id)
+            recent_notifs = db_service.list_notifications(user.id)[:4]
+            if recent_notifs:
+                n_lines = []
+                for n in recent_notifs:
+                    badge = "🔵 **Unread**" if not n.is_read else "✅ Read"
+                    n_lines.append(f"• {badge} — **{n.title}**: {n.message}")
+                return {
+                    "reply": f"🔔 **Your Live Notifications ({unread_cnt} unread):**\n\n" + "\n".join(n_lines) + "\n\nClick the **Bell Icon (🔔)** in the top bar or visit **Notifications** for full details.",
+                    "suggestions": ["What events am I registered for?", "Show event reviews", "Show my certificates"] if role == "student" else ["Show event reviews", "Show reports", "What work is assigned?"],
+                }
+            return {
+                "reply": f"🔔 **Live Notification Center:** You currently have **0 unread notifications**.\n\nYou will receive instant real-time alerts for registrations, confirmations, reviews, certificates, and assignments.",
+                "suggestions": ["What events are available?", "Show event reviews"],
+            }
         return {
-            "reply": "🔔 **EventSphere Notification Center:**\n\n• **Real-time Alerts:** You receive notifications for registration confirmations, account approval status changes, certificate issuances, and admin assignments.\n• **Access:** Click the **Bell Icon (🔔)** in the top navigation bar from any dashboard to view unread updates.\n• **Filtering:** Filter notifications by *All*, *Unread*, *Events*, or *System Announcements*.",
-            "suggestions": ["What events are available?", "Show my certificates", "How does approval work?"],
+            "reply": "🔔 **EventSphere Notification Center:**\n\n• **Real-time Alerts:** Instant notifications for registrations, confirmations, reviews, certificates, and assignments.\n• **Access:** Click the **Bell Icon (🔔)** in the top navigation bar.",
+            "suggestions": ["What events are available?", "How does approval work?"],
         }
 
-    # 6. Reports & Analytics
-    if has_any(["reports", "export report", "pdf report", "download report", "analytics dashboard"]):
-        if role == "admin":
+    # 5b. Event Reviews & Participant Feedback (All Roles)
+    if has_any(["review", "reviews", "feedback", "rating", "ratings", "stars", "sentiment", "comment"]):
+        if ctx_event and not has_any(["all reviews", "my reviews", "overall"]):
+            fb = db_service.get_event_feedback_summary(ctx_event.id)
+            total_fb = fb.get("total_responses", 0)
+            avg_fb = fb.get("average_rating", 0.0)
+            recent = fb.get("recent_feedback", [])[:4]
+            if total_fb == 0:
+                return {
+                    "reply": f"⭐ **Reviews for {ctx_event.title}:**\n\nNo participant reviews have been submitted yet." + ("\n\nIf you registered for this event, open its Event Details or **Event Reviews** page to post the first rating!" if role == "student" else ""),
+                    "suggestions": ["What events are available?", "How do I submit a review?"] if role == "student" else ["Show all reviews", "Show reports"],
+                }
+            c_lines = [
+                f"• **{r.get('student_name', 'Verified Student')}** ({r.get('rating', 5)}/5 ★): \"{(r.get('comment') or r.get('comments') or 'Rated without comment')}\""
+                for r in recent
+            ]
             return {
-                "reply": "📊 **Administrative Reports & Analytics:**\n\nAs an Administrator, you can view real-time platform statistics on the **Admin Dashboard** and generate institutional compliance reports under **Reports** with one-click PDF export.",
-                "suggestions": ["How many events are active?", "Show faculty", "What work is assigned?"],
+                "reply": f"⭐ **Participant Reviews for {ctx_event.title}:**\n\n• **Average Rating:** `{avg_fb} / 5.0`\n• **Total Responses:** `{total_fb}`\n\n**Latest Feedback:**\n" + "\n".join(c_lines) + "\n\n👉 View full review analytics & download the PDF report in **Event Reviews**.",
+                "suggestions": ["Show all reviews", "Show reports"] if role in ("faculty", "admin") else ["What events am I registered for?", "Show my reviews"],
+            }
+
+        if role == "student" and user and getattr(user, "id", None) and not has_any(["how to review", "how do i review", "submit review"]):
+            my_fbs = db_service.get_student_feedbacks(user.id)
+            ev_map = {e.id: e.title for e in all_events}
+            if my_fbs:
+                lines = [
+                    f"• **{ev_map.get(fb.event_id, f'Event #{fb.event_id}')}** — **{fb.rating}/5 ★**: \"{(fb.comment or 'No written comment')}\""
+                    for fb in my_fbs[:5]
+                ]
+                return {
+                    "reply": f"⭐ **Your Submitted Event Reviews ({len(my_fbs)} total):**\n\n" + "\n".join(lines) + "\n\nOpen **Event Reviews** or any event page to rate other registered events.",
+                    "suggestions": ["What events am I registered for?", "What events are available?", "Show notifications"],
+                }
+            return {
+                "reply": "⭐ You haven't submitted any event reviews yet.\n\nGo to **Event Reviews** or open any event you are registered for to submit a 1–5 star rating and comment.",
+                "suggestions": ["What events am I registered for?", "What events are available?"],
+            }
+
+        if role in ("faculty", "admin") and user:
+            fb_all = db_service.get_faculty_feedback_summary(user.id, include_all=(role == "admin"))
+            total_fb = fb_all.get("total_responses", 0)
+            avg_fb = fb_all.get("average_rating", 0.0)
+            ev_lines = [
+                f"• **{ev.get('event_title')}**: `{ev.get('average_rating', 0)}/5 ★` ({ev.get('total_responses', 0)} reviews)"
+                for ev in fb_all.get("events", [])[:5]
+            ]
+            return {
+                "reply": f"⭐ **Event Reviews Overview:**\n\n• **Overall Average Rating:** `{avg_fb} / 5.0`\n• **Total Verified Reviews:** `{total_fb}`\n\n**Event Breakdown:**\n" + ("\n".join(ev_lines) if ev_lines else "No events found.") + "\n\n👉 Visit **Event Reviews** or **Reports & Exports** to preview and download Reviews PDFs.",
+                "suggestions": ["Show reports", "How many events are active?", "Show notifications"],
+            }
+
+    # 6. Reports & Analytics
+    if has_any(["report", "reports", "export report", "pdf report", "download report", "analytics dashboard"]):
+        if role == "admin":
+            faculty_cnt = len(db_service.get_all_faculty_with_stats())
+            assign_cnt = len(db_service.get_all_assignments())
+            cert_cnt = len(db_service.get_all_certificates())
+            return {
+                "reply": f"📊 **Admin Reports & PDF Export Center:**\n\n• **Available Master PDF Reports:** Faculty Directory ({faculty_cnt}), Work Assignments ({assign_cnt}), Master Events ({len(all_events)}), Student Directory & Approvals, Volunteer Directory & Approvals, Registrations, Attendance, Results, Issued Certificates ({cert_cnt}), and Event Reviews.\n• **Preview & Download:** Every report supports live Table Preview, interactive PDF Document Preview, and instant PDF Download in **Reports & Exports**.",
+                "suggestions": ["How many faculty are there?", "What work is assigned?", "Show event reviews"],
             }
         elif role == "faculty":
             return {
-                "reply": "📊 **Event Reports & Attendance Records:**\n\nFaculty coordinators can review registration statistics, attendance percentages, and download event rosters directly from the **Manage Events** and **Results** sections.",
-                "suggestions": ["Who attended?", "How many students registered?", "What work is assigned to me?"],
+                "reply": "📊 **Faculty Event Reports & Reviews:**\n\nPreview and download PDF reports for registrations, attendance rosters, results, certificates, and event reviews from **Event Reviews**, **Manage Events -> Review Report**, and **Registration Reports**.",
+                "suggestions": ["Show event reviews", "Who attended?", "How many students registered?"],
             }
         else:
             return {
-                "reply": "📊 **Student Analytics:**\n\nView your participation rate, event history, team collaborations, and earned badges directly in your **Student Dashboard**.",
-                "suggestions": ["What events am I registered for?", "Show my certificates", "What events are available?"],
+                "reply": "📊 **Student Participation Summary:**\n\nView your registrations, attendance confirmation, earned certificates, and submitted reviews from your Student Portal tabs.",
+                "suggestions": ["What events am I registered for?", "Show my certificates", "Show my reviews"],
             }
 
     # 7. Role Responsibilities
@@ -364,8 +463,8 @@ def _database_grounded_fallback(user: Optional[User], message: str, history: Opt
             "suggestions": ["Show faculty", "How many events are active?", "How does approval work?"],
         }
 
-    is_reg_query = has_any(["register", "registration", "registered", "enrolled", "sign up", "entry"])
-    is_att_query = has_any(["attend", "attended", "attendance", "checked in", "check-in", "present", "came", "roster"])
+    is_reg_query = has_any(["register", "registration", "registered", "enrolled", "sign up", "entry", "confirm", "confirmation", "confirmed", "ticket status"])
+    is_att_query = has_any(["attend", "attended", "attendance", "checked in", "check-in", "present", "came", "roster", "verified"])
     is_cert_query = has_any(["cert", "certificate", "certificates", "diploma", "credential", "award letter"])
     is_result_query = has_any(["result", "results", "winner", "winners", "win", "won", "standing", "standings", "1st", "2nd", "3rd", "first place", "place"])
     is_seat_query = has_any(["seat", "seats", "capacity", "available", "left", "remaining", "full"])
@@ -568,47 +667,117 @@ def _database_grounded_fallback(user: Optional[User], message: str, history: Opt
                         "suggestions": [f"How many registered for {target.title}?"],
                     }
 
-        if is_reg_query or is_seat_query or has_any(["how many", "count", "total"]):
+        if is_reg_query or is_seat_query or has_any(["how many", "count", "total", "pending student", "show pending"]):
+            if has_any(["pending student", "show pending", "student approval"]):
+                s_stats = db_service.get_all_students_approvals()
+                v_stats = db_service.get_all_volunteer_approvals()
+                return {
+                    "reply": f"📋 **Approval Queues:**\n\n• **Students:** {s_stats.get('approved_count', 0)} Approved · {s_stats.get('pending_count', 0)} Pending · {s_stats.get('rejected_count', 0)} Rejected\n• **Volunteers:** {v_stats.get('approved_count', 0)} Approved · {v_stats.get('pending_count', 0)} Pending · {v_stats.get('rejected_count', 0)} Rejected\n\nReview requests under **Student Approvals** and **Volunteer Approvals**.",
+                    "suggestions": ["How many students registered?", "Who attended?", "Show event reviews"],
+                }
             if ctx_event:
                 cap = db_service.get_event_capacity(ctx_event.id)
                 return {
                     "reply": f"📊 **Registration Report for {ctx_event.title}:**\n\n• **Approved Registered:** {cap['approved_count']} Students\n• **Attended (QR Verified):** {cap['attended_count']} Students\n• **Seats Left:** {cap['remainingSeats']} of {cap['totalCapacity']}",
-                    "suggestions": [f"Who registered for {ctx_event.title}?", f"Who attended {ctx_event.title}?"],
+                    "suggestions": [f"Who registered for {ctx_event.title}?", f"Who attended {ctx_event.title}?", f"Show reviews for {ctx_event.title}"],
                 }
+            ev_lines = [f"• **{e.title}** ({e.event_date}): {max(0, e.total_seats - e.available_seats)}/{e.total_seats} registered" for e in all_events[:6]]
+            return {
+                "reply": f"📊 **Campus Registration Overview ({len(all_events)} events):**\n\n" + ("\n".join(ev_lines) if ev_lines else "No events found."),
+                "suggestions": ["Show event reviews", "Show pending students", "What work is assigned to me?"],
+            }
 
         faculty_name = (getattr(user, "name", None) if user else None) or "Faculty"
         return {
-            "reply": f"Hello Prof. {faculty_name}! I am **EventSphere AI**. Ask me about event registrations, attendee rosters, declared winners, or assigned administrative tasks.",
-            "suggestions": ["How many students registered?", "Who attended?", "What work is assigned to me?"],
+            "reply": f"Hello Prof. {faculty_name}! I am **EventSphere AI**. Ask me about event registrations, attendance confirmations, participant reviews, declared winners, student approvals, or assigned work.",
+            "suggestions": ["How many students registered?", "Show event reviews", "Show pending students", "What work is assigned to me?"],
         }
 
     # 10. VOLUNTEER INTENTS
     elif role == "volunteer":
         dash_data = db_service.get_volunteer_dashboard_data(user) if user else {}
-        if has_any(["how do i scan", "how to scan", "scanner", "scan qr"]):
+        if has_any(["how do i scan", "how to scan", "scanner", "scan qr", "confirm attendance"]):
             return {
-                "reply": "📷 **How to Scan Tickets as Volunteer:**\n\n1. Open your **Volunteer Dashboard**.\n2. Click **[Scan Registration QR]**.\n3. Point your device camera at the student's digital QR pass.\n4. Click **'Confirm Attendance'** to verify check-in in real time.",
-                "suggestions": ["Show my assigned events", "How many attendees scanned?"],
+                "reply": "📷 **How to Scan & Confirm Attendance as Volunteer:**\n\n1. Open your **Volunteer Dashboard**.\n2. Click **Scan Registration QR**.\n3. Point your camera at the student's QR pass or upload the ticket image.\n4. Click **Confirm Attendance** once verified. Duplicate scans are automatically blocked and dashboards update in real time.",
+                "suggestions": ["Which events am I assigned to?", "How many attendees scanned?", "Show notifications"],
+            }
+        if has_any(["scanned", "scan count", "how many attendees", "recent scan", "confirm"]):
+            total_sc = dash_data.get("total_scanned", 0)
+            today_sc = dash_data.get("today_scanned", 0)
+            recent = dash_data.get("recent_scans", [])[:4]
+            r_lines = [
+                f"• **{s.get('student_name', 'Student')}** (`{s.get('registration_number', 'N/A')}`) — {s.get('event_title', 'Event')} ({s.get('scanned_at', 'Confirmed')})"
+                for s in recent
+            ]
+            return {
+                "reply": f"✅ **Volunteer Check-in Confirmation Stats:**\n\n• **Total Verified Scans:** `{total_sc}`\n• **Today's Scans:** `{today_sc}`\n\n" + ("**Recent Verified Entries:**\n" + "\n".join(r_lines) if r_lines else "No QR check-ins recorded by your desk yet."),
+                "suggestions": ["Which events am I assigned to?", "How do I scan QR?", "Show notifications"],
+            }
+        if has_any(["assigned", "which events", "events", "duty", "schedule"]):
+            assigned = dash_data.get("assigned_events", [])
+            e_lines = [
+                f"• **{e.get('title')}** ({e.get('event_date')} at {e.get('venue')}) — `{e.get('checked_in', 0)}/{e.get('registered', 0)}` checked in"
+                for e in assigned[:6]
+            ]
+            return {
+                "reply": f"📅 **Events Open for Volunteer Gate Coordination ({len(assigned)}):**\n\n" + ("\n".join(e_lines) if e_lines else "No active events currently scheduled."),
+                "suggestions": ["How many attendees scanned?", "How do I scan QR?", "Show notifications"],
             }
         vol_name = (getattr(user, "name", None) if user else None) or "Volunteer"
         return {
-            "reply": f"Hello Volunteer {vol_name}! I am **EventSphere AI**. Ask me about scanning student passes, assigned event venues, or verified check-in counts.",
-            "suggestions": ["How do I scan QR?", "Show my assigned events", "How many attendees scanned?"],
+            "reply": f"Hello Volunteer {vol_name}! I am **EventSphere AI**. Ask me about scanning student QR passes, confirming attendance, assigned events, or live scan counts.",
+            "suggestions": ["Which events am I assigned to?", "How many attendees scanned?", "How do I scan QR?"],
         }
 
     # 11. ADMIN INTENTS
     elif role == "admin":
-        if has_any(["active events", "all events", "how many events", "event stats"]):
+        if has_any(["faculty", "coordinator", "pending faculty"]):
+            f_stats = db_service.get_all_faculty_approvals()
+            f_list = db_service.get_all_faculty_with_stats()
+            f_lines = [
+                f"• **{f.get('name')}** ({f.get('department', 'General')}) — Events: {f.get('events_organized_count', 0)}, Active Tasks: {f.get('active_tasks_count', 0)}"
+                for f in f_list[:5]
+            ]
+            return {
+                "reply": f"👩‍🏫 **Faculty Oversight ({f_stats.get('total_count', len(f_list))} total):**\n\n• **Approved:** {f_stats.get('approved_count', 0)} | **Pending:** {f_stats.get('pending_count', 0)} | **Rejected:** {f_stats.get('rejected_count', 0)}\n\n" + ("**Active Faculty:**\n" + "\n".join(f_lines) if f_lines else ""),
+                "suggestions": ["What work is assigned?", "Show student stats", "Show event reviews"],
+            }
+        if has_any(["student", "volunteer", "approval", "approvals"]):
+            s_stats = db_service.get_all_students_approvals()
+            v_stats = db_service.get_all_volunteer_approvals()
+            return {
+                "reply": f"🎓 **Student & Volunteer Roster Summary:**\n\n• **Students ({s_stats.get('total_count', 0)}):** {s_stats.get('approved_count', 0)} Approved · {s_stats.get('pending_count', 0)} Pending · {s_stats.get('rejected_count', 0)} Rejected\n• **Volunteers ({v_stats.get('total_count', 0)}):** {v_stats.get('approved_count', 0)} Approved · {v_stats.get('pending_count', 0)} Pending · {v_stats.get('rejected_count', 0)} Rejected\n\n👉 Manage approvals and export status PDFs in **Student Approvals**, **Volunteer Approvals**, and **Reports & Exports**.",
+                "suggestions": ["Show faculty", "Show reports", "Show event reviews"],
+            }
+        if is_task_query:
+            tasks = db_service.get_all_assignments()
+            completed = sum(1 for t in tasks if str(t.status).lower() == "completed")
+            pending = len(tasks) - completed
+            t_lines = [f"• **{t.title}** → {t.faculty_name or 'Faculty'} (`{t.status}`, {t.priority})" for t in tasks[:5]]
+            return {
+                "reply": f"📌 **Work Assignments ({len(tasks)} total — {completed} Completed, {pending} Pending/In Progress):**\n\n" + ("\n".join(t_lines) if t_lines else "No work assignments created yet."),
+                "suggestions": ["How many faculty are there?", "Show reports", "How many events are active?"],
+            }
+        if is_cert_query:
+            certs = db_service.get_all_certificates()
+            c_lines = [f"• `ESP-{c.id:04d}` — **{c.title}** ({c.student_name or c.registration_number})" for c in certs[:5]]
+            return {
+                "reply": f"🏅 **Issued Certificates ({len(certs)} total):**\n\n" + ("\n".join(c_lines) if c_lines else "No certificates issued yet.") + "\n\nView & download the full Certificates PDF Ledger in **Reports & Exports**.",
+                "suggestions": ["Show reports", "Show event reviews", "How many events are active?"],
+            }
+        if has_any(["active events", "all events", "how many events", "event stats", "seat", "reg"]):
             total_seats = sum(e.total_seats for e in all_events)
             total_avail = sum(e.available_seats for e in all_events)
+            booked = max(0, total_seats - total_avail)
+            ev_lines = [f"• **{e.title}** ({e.category}, {e.event_date}) — {max(0, e.total_seats - e.available_seats)}/{e.total_seats} booked" for e in all_events[:6]]
             return {
-                "reply": f"🎪 **Active Events ({len(all_events)} Total):**\n\n• **Total Capacity:** {total_seats} Seats\n• **Seats Remaining:** {total_avail}",
-                "suggestions": ["Show faculty", "What work is assigned?", "Show reports"],
+                "reply": f"🎪 **Active Events ({len(all_events)} Total — {booked}/{total_seats} Seats Booked):**\n\n" + ("\n".join(ev_lines) if ev_lines else "No events found."),
+                "suggestions": ["Show event reviews", "Show faculty", "What work is assigned?", "Show reports"],
             }
         admin_name = (getattr(user, "name", None) if user else None) or "Administrator"
         return {
-            "reply": f"Hello Administrator {admin_name}! I am **EventSphere AI**. Ask me about faculty directory, active work assignments, campus event capacity, or generating administrative reports.",
-            "suggestions": ["How many faculty are there?", "What work is assigned?", "How many events are active?", "Show reports"],
+            "reply": f"Hello Administrator {admin_name}! I am **EventSphere AI**. Ask me about faculty, students, volunteers, work assignments, event capacity, reviews, certificates, notifications, or PDF reports.",
+            "suggestions": ["How many faculty are there?", "What work is assigned?", "Show event reviews", "Show reports"],
         }
 
     # 12. Explicit Out-of-Scope Detection

@@ -15,6 +15,7 @@ import {
   FiCheckSquare,
   FiFileText,
   FiShield,
+  FiStar,
 } from "react-icons/fi";
 import Sidebar from "./Sidebar.jsx";
 import Topbar from "./Topbar.jsx";
@@ -25,6 +26,7 @@ import Loader from "../ui/Loader.jsx";
 const studentItems = (base) => [
   { to: `${base}/dashboard`, label: "Home", icon: FiHome, end: true },
   { to: `${base}/events`, label: "Events", icon: FiCalendar },
+  { to: `${base}/reviews`, label: "Event Reviews", icon: FiStar },
   { to: `${base}/my-registrations`, label: "My Registrations", icon: FiClipboard },
   { to: `${base}/certificates`, label: "Certificates", icon: FiAward },
   { to: `${base}/notifications`, label: "Notifications", icon: FiBell },
@@ -37,6 +39,7 @@ const facultyItems = (base) => [
   { to: `${base}/student-approvals`, label: "Student Approvals", icon: FiShield },
   { to: `${base}/volunteer-approvals`, label: "Volunteer Approvals", icon: FiAward },
   { to: `${base}/events`, label: "Manage Events", icon: FiPlusSquare },
+  { to: `${base}/reviews`, label: "Event Reviews", icon: FiStar },
   { to: `${base}/registrations`, label: "Registrations", icon: FiClipboard },
   { to: `${base}/registration-reports`, label: "Registration Reports", icon: FiUsers },
   { to: `${base}/results`, label: "Results", icon: FiAward },
@@ -51,10 +54,15 @@ const adminItems = (base) => [
   { to: `${base}/dashboard`, label: "Overview", icon: FiHome, end: true },
   { to: `${base}/analytics`, label: "Live Analytics", icon: FiUploadCloud },
   { to: `${base}/faculty-approvals`, label: "Faculty Approvals", icon: FiShield },
+  { to: `${base}/student-approvals`, label: "Student Approvals", icon: FiUsers },
+  { to: `${base}/volunteer-approvals`, label: "Volunteer Approvals", icon: FiAward },
   { to: `${base}/faculty`, label: "Faculty Directory", icon: FiUsers },
   { to: `${base}/assignments`, label: "Work Assignments", icon: FiCheckSquare },
   { to: `${base}/events`, label: "Events", icon: FiCalendar },
+  { to: `${base}/reviews`, label: "Event Reviews", icon: FiStar },
   { to: `${base}/registrations`, label: "Manage Registrations", icon: FiClipboard },
+  { to: `${base}/results`, label: "Results & Winners", icon: FiAward },
+  { to: `${base}/certificates`, label: "Certificates", icon: FiUploadCloud },
   { to: `${base}/reports`, label: "Reports & Exports", icon: FiFileText },
   { to: `${base}/notifications`, label: "Notifications", icon: FiBell },
   { to: `${base}/profile`, label: "Profile", icon: FiUser },

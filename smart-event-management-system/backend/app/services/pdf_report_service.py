@@ -924,7 +924,7 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
                 fb_rows.append([
                     Paragraph(_esc(f_item.get("student_name", "Student")), styles["cell_bold"]),
                     Paragraph(f"<font color='#d97706'><b>{f_stars}</b></font>", styles["cell"]),
-                    Paragraph(_esc(f_item.get("comments") or "Great event and well coordinated!"), styles["cell"]),
+                    Paragraph(_esc(f_item.get("comment") or f_item.get("comments") or "No written comment provided."), styles["cell"]),
                     Paragraph(_esc(f_date, "—"), styles["cell_muted"]),
                 ])
             fb_table = Table(fb_rows, colWidths=[55 * mm, 35 * mm, 144 * mm, 35 * mm])

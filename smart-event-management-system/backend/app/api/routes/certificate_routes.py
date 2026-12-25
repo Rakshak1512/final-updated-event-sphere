@@ -19,6 +19,7 @@ from app.schemas.certificate_schema import (
     CertificateOut,
 )
 from app.services.storage_service import get_or_restore_file
+from app.services.websocket_manager import notify_clients_sync
 from app.utils.email_utils import send_certificate_uploaded_email
 from app.utils.file_utils import delete_file_if_exists, save_upload
 from app.utils.pdf_utils import generate_certificate_pdf
@@ -196,6 +197,7 @@ def auto_generate_certificate_endpoint(
 
     cert_dict = certificate.to_dict()
     cert_dict["student_email"] = student.email
+    notify_clients_sync({"type": "CERTIFICATE_UPDATED"}, event_id=str(event.id) if event else None)
     return CertificateOut(**cert_dict)
 
 
@@ -280,6 +282,7 @@ async def upload_certificate(
 
     cert_dict = certificate.to_dict()
     cert_dict["student_email"] = student.email
+    notify_clients_sync({"type": "CERTIFICATE_UPDATED"}, event_id=str(event_id) if event_id else None)
     return CertificateOut(**cert_dict)
 
 
@@ -430,6 +433,8 @@ def download_certificate(
 def faculty_uploaded_certificates(
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),
 ):
+    if current_user.role == RoleEnum.admin:
+        return db_service.get_all_certificates()
     return db_service.get_certificates_by_faculty(current_user.id)
 
 
@@ -467,6 +472,7 @@ async def update_certificate(
             pass
 
     updated_cert = db_service.update_certificate(certificate_id, updates)
+    notify_clients_sync({"type": "CERTIFICATE_UPDATED"})
     return updated_cert
 
 
@@ -500,4 +506,5 @@ def delete_certificate(
     except Exception as e:
         logger.debug(f"Unlink certificate fallback: {e}")
 
+    notify_clients_sync({"type": "CERTIFICATE_UPDATED"})
     return {"message": "Certificate deleted successfully"}

@@ -147,9 +147,14 @@ export default function AdminAnalyticsDashboard({ embedded = false }) {
         msg.type === "REGISTRATION_CREATED" ||
         msg.type === "REGISTRATION_STATUS_CHANGED" ||
         msg.type === "ATTENDANCE_CHECKED_IN" ||
+        msg.type === "ATTENDANCE_UPDATED" ||
         msg.type === "REGISTRATION_CANCELLED" ||
         msg.type === "EVENT_UPDATED" ||
-        msg.type === "EVENT_CREATED"
+        msg.type === "EVENT_CREATED" ||
+        msg.type === "FEEDBACK_UPDATED" ||
+        msg.type === "RESULT_UPDATED" ||
+        msg.type === "CERTIFICATE_UPDATED" ||
+        msg.type === "ASSIGNMENT_UPDATED"
       ) {
         fetchAnalytics(false);
       }

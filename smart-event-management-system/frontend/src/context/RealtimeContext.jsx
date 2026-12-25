@@ -85,7 +85,21 @@ export function RealtimeProvider({ children }) {
 
   useEffect(() => {
     connect();
+    const handleAuthChanged = () => {
+      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // Ignore close errors
+        }
+        wsRef.current = null;
+      }
+      setTimeout(() => connect(), 50);
+    };
+    window.addEventListener("sems-auth-changed", handleAuthChanged);
     return () => {
+      window.removeEventListener("sems-auth-changed", handleAuthChanged);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) {
         wsRef.current.close();

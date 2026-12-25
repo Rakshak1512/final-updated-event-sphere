@@ -24,7 +24,7 @@ import { fileUrl, initials } from "../../utils/format.js";
 
 export default function Topbar({ onMenuClick, basePath, onSearch, showSearch = true }) {
   const { user, logout } = useAuth();
-  const { isConnected } = useRealtime();
+  const { isConnected, addListener } = useRealtime();
   const navigate = useNavigate();
   const [unread, setUnread] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -50,14 +50,36 @@ export default function Topbar({ onMenuClick, basePath, onSearch, showSearch = t
 
   useEffect(() => {
     let mounted = true;
-    notificationService
-      .unreadCount()
-      .then(({ data }) => mounted && setUnread(data.count ?? data.unread_count ?? 0))
-      .catch(() => {});
+    const refreshUnread = () => {
+      notificationService
+        .unreadCount()
+        .then(({ data }) => mounted && setUnread(data.count ?? data.unread_count ?? 0))
+        .catch(() => {});
+    };
+    refreshUnread();
+
+    const removeWs = addListener((msg) => {
+      if (
+        msg.type === "NOTIFICATION_CREATED" ||
+        msg.type === "FEEDBACK_UPDATED" ||
+        msg.type === "RESULT_UPDATED" ||
+        msg.type === "CERTIFICATE_UPDATED" ||
+        msg.type === "ASSIGNMENT_UPDATED" ||
+        msg.type === "REGISTRATION_CREATED" ||
+        msg.type === "ATTENDANCE_UPDATED"
+      ) {
+        refreshUnread();
+      }
+    });
+    const onNotifUpdated = () => refreshUnread();
+    window.addEventListener("sems-notifications-updated", onNotifUpdated);
+
     return () => {
       mounted = false;
+      removeWs();
+      window.removeEventListener("sems-notifications-updated", onNotifUpdated);
     };
-  }, []);
+  }, [addListener]);
 
   // Handle outside click for avatar menu and global search dropdown
   useEffect(() => {

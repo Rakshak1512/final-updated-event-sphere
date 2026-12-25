@@ -28,6 +28,7 @@ from app.services.pdf_report_service import (
     generate_student_approval_pdf,
     generate_volunteer_approval_pdf,
 )
+from app.services.websocket_manager import notify_clients_sync
 
 logger = logging.getLogger("app.admin")
 
@@ -114,6 +115,7 @@ def assign_work_to_faculty(
         except Exception as e:
             logger.error("[EMAIL ERROR] Could not dispatch task assignment email to %s: %s", faculty.email, e)
 
+    notify_clients_sync({"type": "ASSIGNMENT_UPDATED"})
     return assignment
 
 
@@ -147,6 +149,7 @@ def update_assignment(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Assignment not found.",
         )
+    notify_clients_sync({"type": "ASSIGNMENT_UPDATED"})
     return updated
 
 
@@ -162,6 +165,7 @@ def delete_assignment(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Assignment not found.",
         )
+    notify_clients_sync({"type": "ASSIGNMENT_UPDATED"})
     return {"message": "Assignment deleted successfully"}
 
 
@@ -197,6 +201,7 @@ def update_my_task_status(
         )
 
     updated = db_service.update_assignment(assignment_id, {"status": payload.status})
+    notify_clients_sync({"type": "ASSIGNMENT_UPDATED"})
     return updated
 
 

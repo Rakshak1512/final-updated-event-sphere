@@ -4,6 +4,7 @@ import { FiBell, FiCheck, FiCheckCircle, FiSearch, FiX } from "react-icons/fi";
 import EmptyState from "../../components/ui/EmptyState.jsx";
 import { SkeletonGrid } from "../../components/ui/Loader.jsx";
 import { notificationService } from "../../api/services.js";
+import { useRealtime } from "../../context/RealtimeContext.jsx";
 import { formatDate } from "../../utils/format.js";
 
 const typeLabels = {
@@ -15,26 +16,43 @@ const typeLabels = {
 };
 
 export default function Notifications() {
+  const { addListener } = useRealtime();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState("");
 
-  const load = () => {
-    setLoading(true);
+  const load = (showLoader = true) => {
+    if (showLoader) setLoading(true);
     notificationService
       .list()
       .then(({ data }) => setItems(data))
-      .catch(() => toast.error("Could not load notifications"))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (showLoader) toast.error("Could not load notifications");
+      })
+      .finally(() => {
+        if (showLoader) setLoading(false);
+      });
   };
 
-  useEffect(load, []);
+  useEffect(() => {
+    load(true);
+  }, []);
+
+  useEffect(() => {
+    const remove = addListener((msg) => {
+      if (msg.type === "NOTIFICATION_CREATED") {
+        load(false);
+      }
+    });
+    return () => remove();
+  }, [addListener]);
 
   const markRead = async (id) => {
     try {
       await notificationService.markRead(id);
       setItems((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+      window.dispatchEvent(new Event("sems-notifications-updated"));
     } catch {
       toast.error("Could not update notification");
     }
@@ -44,6 +62,7 @@ export default function Notifications() {
     try {
       await notificationService.markAllRead();
       setItems((prev) => prev.map((n) => ({ ...n, is_read: true })));
+      window.dispatchEvent(new Event("sems-notifications-updated"));
       toast.success("All notifications marked as read");
     } catch {
       toast.error("Could not mark all as read");

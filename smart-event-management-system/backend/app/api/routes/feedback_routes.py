@@ -4,12 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.db import firestore_service as db_service
 from app.dependencies import require_role, get_current_approved_user
+from app.models.notification import NotificationType
 from app.models.user import RoleEnum, User
 from app.schemas.feedback_schema import (
     FeedbackCreate,
     FeedbackOut,
     EventFeedbackSummary,
 )
+from app.services.websocket_manager import notify_clients_sync
 
 logger = logging.getLogger("app.feedback")
 router = APIRouter(prefix="/api/feedback", tags=["Feedback"])
@@ -37,6 +39,19 @@ def submit_feedback(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
 
+    try:
+        ev = db_service.get_event_by_id(payload.event_id)
+        if ev and ev.created_by and ev.created_by != current_user.id:
+            db_service.create_notification(
+                user_id=ev.created_by,
+                title="New Event Review Submitted",
+                message=f"{current_user.name} rated '{ev.title}' {payload.rating}/5 stars.",
+                type=NotificationType.general,
+            )
+    except Exception:
+        pass
+
+    notify_clients_sync({"type": "FEEDBACK_UPDATED"}, event_id=str(payload.event_id))
     return feedback
 
 
@@ -58,12 +73,19 @@ def get_event_feedback(
 
 @router.get("/faculty", response_model=dict)
 def get_faculty_feedbacks(
+    event_id: Optional[int] = None,
     current_user: User = Depends(require_role(RoleEnum.faculty, RoleEnum.admin)),
 ):
     """
-    Get aggregated feedback and sentiment metrics across all events organized by the faculty.
+    Get aggregated feedback and sentiment metrics across events organized by the faculty
+    (or across all events for admins). Supports optional event_id filtering.
     """
-    return db_service.get_faculty_feedback_summary(current_user.id)
+    is_admin = current_user.role == RoleEnum.admin
+    return db_service.get_faculty_feedback_summary(
+        current_user.id,
+        include_all=is_admin,
+        event_id=event_id,
+    )
 
 
 @router.get("/my", response_model=List[FeedbackOut])

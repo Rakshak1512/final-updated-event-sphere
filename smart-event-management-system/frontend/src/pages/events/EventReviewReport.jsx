@@ -23,6 +23,7 @@ import PageTransition from "../../components/common/PageTransition.jsx";
 import { SkeletonCard, SkeletonGrid } from "../../components/ui/Loader.jsx";
 import { eventService } from "../../api/services.js";
 import { useAuth } from "../../context/AuthContext.jsx";
+import { useRealtime } from "../../context/RealtimeContext.jsx";
 import BackButton from "../../components/common/BackButton.jsx";
 import { formatDate } from "../../utils/format.js";
 
@@ -31,6 +32,7 @@ export default function EventReviewReport() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const { subscribeToEvent, addListener } = useRealtime();
 
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
@@ -57,7 +59,35 @@ export default function EventReviewReport() {
 
   useEffect(() => {
     loadReport();
-  }, [id]);
+    if (id) {
+      subscribeToEvent(id);
+    }
+  }, [id, subscribeToEvent]);
+
+  useEffect(() => {
+    if (!id) return;
+    const remove = addListener((msg) => {
+      if (
+        !msg.event_id ||
+        String(msg.event_id) === String(id)
+      ) {
+        if (
+          msg.type === "FEEDBACK_UPDATED" ||
+          msg.type === "REGISTRATION_CREATED" ||
+          msg.type === "REGISTRATION_STATUS_CHANGED" ||
+          msg.type === "ATTENDANCE_CHECKED_IN" ||
+          msg.type === "ATTENDANCE_UPDATED" ||
+          msg.type === "EVENT_UPDATED"
+        ) {
+          eventService
+            .getReport(id)
+            .then(({ data }) => setReport(data))
+            .catch(() => {});
+        }
+      }
+    });
+    return () => remove();
+  }, [id, addListener]);
 
   const handleDownloadPdf = async () => {
     if (!id) return;
@@ -80,6 +110,19 @@ export default function EventReviewReport() {
   const attendees = report?.attendees || [];
   const feedback = report?.feedback;
 
+  const attendedCount =
+    summary.present_attendees ??
+    summary.total_attendance ??
+    summary.attended_count ??
+    summary.checked_in_count ??
+    0;
+  const pendingEntryCount =
+    summary.absent_attendees ??
+    summary.pending_count ??
+    Math.max(0, (summary.total_registrations || 0) - attendedCount);
+  const totalFeedbacks = feedback?.total_responses ?? feedback?.total_feedbacks ?? 0;
+  const recentReviews = feedback?.recent_feedback || feedback?.recent_reviews || [];
+
   const filteredAttendees = attendees.filter((a) => {
     const name = a.student_name || a.user_name || "";
     const email = a.email || a.user_email || "";
@@ -93,7 +136,12 @@ export default function EventReviewReport() {
       regNo.toLowerCase().includes(attendeeSearch.toLowerCase()) ||
       dept.toLowerCase().includes(attendeeSearch.toLowerCase());
 
-    const isAttended = a.attended === true || a.status === "attended" || !!a.checked_in_at;
+    const isAttended =
+      a.attended === true ||
+      a.attendance_status === "Present" ||
+      a.status === "attended" ||
+      a.status === "completed" ||
+      !!a.checked_in_at;
     const matchesStatus =
       statusFilter === "all" ||
       (statusFilter === "attended" && isAttended) ||
@@ -297,7 +345,7 @@ export default function EventReviewReport() {
                   </div>
                 </div>
                 <div style={{ fontSize: 28, fontWeight: 800, color: "#10b981" }}>
-                  {summary.attended_count ?? summary.checked_in_count ?? 0}
+                  {attendedCount}
                 </div>
                 <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
                   Verified Gate Check-ins
@@ -331,8 +379,7 @@ export default function EventReviewReport() {
                   </div>
                 </div>
                 <div style={{ fontSize: 28, fontWeight: 800, color: "#f59e0b" }}>
-                  {summary.pending_count ??
-                    Math.max(0, (summary.total_registrations || 0) - (summary.attended_count || 0))}
+                  {pendingEntryCount}
                 </div>
                 <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
                   Awaiting Attendance Scan
@@ -387,9 +434,12 @@ export default function EventReviewReport() {
                   border: "1px solid var(--border-color)",
                 }}
               >
-                <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 14, color: "var(--text-primary)" }}>
+                <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 4, color: "var(--text-primary)" }}>
                   Department Turnout Breakdown
                 </h3>
+                <p style={{ fontSize: 12, color: "var(--text-muted)", margin: "0 0 14px 0" }}>
+                  Checked-in attendees vs. active registrations by department
+                </p>
                 {departmentBreakdown.length === 0 ? (
                   <div style={{ textAlign: "center", padding: "30px 10px", color: "var(--text-muted)", fontSize: 13 }}>
                     No department breakdown available.
@@ -397,15 +447,15 @@ export default function EventReviewReport() {
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                     {departmentBreakdown.map((b, idx) => {
-                      const count = b.count ?? b.total ?? 0;
+                      const registered = b.registered ?? b.count ?? b.total ?? 0;
                       const attended = b.attended ?? b.attended_count ?? 0;
-                      const pct = count > 0 ? Math.round((attended / count) * 100) : 0;
+                      const pct = registered > 0 ? Math.round((attended / registered) * 100) : 0;
                       return (
                         <div key={idx} style={{ padding: "8px 12px", background: "var(--bg-base)", borderRadius: 10 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4, gap: 8, flexWrap: "wrap" }}>
                             <span style={{ fontWeight: 600 }}>{b.department || b.branch || "General"}</span>
                             <span style={{ color: "var(--text-secondary)" }}>
-                              {attended} / {count} ({pct}%)
+                              {attended} / {registered} attended ({pct}%)
                             </span>
                           </div>
                           <div
@@ -445,7 +495,7 @@ export default function EventReviewReport() {
                 <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 14, color: "var(--text-primary)" }}>
                   Participant Feedback & Ratings
                 </h3>
-                {feedback && feedback.total_feedbacks > 0 ? (
+                {totalFeedbacks > 0 ? (
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
                       <div style={{ fontSize: 32, fontWeight: 800, color: "#facc15" }}>
@@ -462,31 +512,41 @@ export default function EventReviewReport() {
                           ))}
                         </div>
                         <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                          Based on {feedback.total_feedbacks} verified student review(s)
+                          Based on {totalFeedbacks} verified student review{totalFeedbacks === 1 ? "" : "s"}
                         </div>
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: 180, overflowY: "auto" }}>
-                      {(feedback.recent_reviews || []).map((rev, rIdx) => (
-                        <div
-                          key={rIdx}
-                          style={{
-                            padding: "10px 12px",
-                            background: "var(--bg-base)",
-                            borderRadius: 10,
-                            fontSize: 13,
-                          }}
-                        >
-                          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-                            <span style={{ fontWeight: 600 }}>{rev.student_name || "Verified Student"}</span>
-                            <span style={{ color: "#facc15", fontWeight: 700 }}>★ {rev.rating}</span>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: 220, overflowY: "auto" }}>
+                      {recentReviews.map((rev, rIdx) => {
+                        const reviewText = rev.comment || rev.comments || "";
+                        return (
+                          <div
+                            key={rev.id || rIdx}
+                            style={{
+                              padding: "10px 12px",
+                              background: "var(--bg-base)",
+                              borderRadius: 10,
+                              fontSize: 13,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 3 }}>
+                              <span style={{ fontWeight: 600 }}>
+                                {rev.student_name || "Verified Student"}
+                                {rev.student_reg_no ? (
+                                  <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11.5, marginLeft: 6 }}>
+                                    ({rev.student_reg_no})
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span style={{ color: "#facc15", fontWeight: 700, whiteSpace: "nowrap" }}>★ {rev.rating}/5</span>
+                            </div>
+                            <div style={{ color: "var(--text-secondary)", fontSize: 12.5, fontStyle: reviewText ? "italic" : "normal" }}>
+                              {reviewText ? `"${reviewText}"` : "No written comment provided."}
+                            </div>
                           </div>
-                          <div style={{ color: "var(--text-secondary)", fontSize: 12.5, fontStyle: "italic" }}>
-                            "{rev.comment || "Great event!"}"
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ) : (
@@ -571,7 +631,12 @@ export default function EventReviewReport() {
                     </thead>
                     <tbody>
                       {filteredAttendees.map((a, idx) => {
-                        const isAttended = a.attended === true || a.status === "attended" || !!a.checked_in_at;
+                        const isAttended =
+                          a.attended === true ||
+                          a.attendance_status === "Present" ||
+                          a.status === "attended" ||
+                          a.status === "completed" ||
+                          !!a.checked_in_at;
                         return (
                           <tr key={idx}>
                             <td style={{ fontWeight: 600 }}>{a.student_name || a.user_name || "N/A"}</td>

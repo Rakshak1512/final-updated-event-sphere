@@ -13,8 +13,8 @@ const getRoleSuggestions = (role) => {
   if (role === "faculty") {
     return [
       "How many students registered?",
-      "Who attended?",
-      "Who won?",
+      "Show event reviews",
+      "Show pending students",
       "What work is assigned to me?",
     ];
   }
@@ -23,21 +23,22 @@ const getRoleSuggestions = (role) => {
       "Which events am I assigned to?",
       "How many attendees scanned?",
       "How do I scan QR?",
+      "Show notifications",
     ];
   }
   if (role === "admin") {
     return [
       "How many faculty are there?",
-      "How many events are active?",
+      "Show event reviews",
       "What work is assigned?",
       "Show reports",
     ];
   }
   return [
     "What events am I registered for?",
-    "What events are available?",
+    "Show my reviews",
     "Show my certificates",
-    "Which events did I win?",
+    "Show notifications",
   ];
 };
 

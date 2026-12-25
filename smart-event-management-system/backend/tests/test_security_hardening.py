@@ -723,3 +723,148 @@ def test_team_registration_atomic_capacity_and_template_escaping(fake_db):
         assert "<img src=x" not in sent_html
         assert "&lt;img src=x" in sent_html
         assert "&lt;b&gt;Hackathon&lt;/b&gt;" in sent_html
+
+
+def test_event_reviews_and_report_breakdown(client, fake_db):
+    fac, fac_tok = _seed_user(name="Prof Rev", email="profrev@college.edu", role=RoleEnum.faculty, department="CS")
+    _admin, admin_tok = _seed_user(name="Admin Rev", email="adminrev@college.edu", role=RoleEnum.admin, department="Admin")
+    stu1, stu1_tok = _seed_user(name="Stu Rev 1", email="sturev1@college.edu", role=RoleEnum.student, department="Computer Science", reg_no="REV-001")
+    stu2, _stu2_tok = _seed_user(name="Stu Rev 2", email="sturev2@college.edu", role=RoleEnum.student, department="Computer Science", reg_no="REV-002")
+
+    ev = db_service.create_event(
+        title="Review Test Event",
+        description="Event testing participant feedback and turnout breakdown",
+        category="Technical",
+        venue="AV Lab",
+        event_date=date.today() + timedelta(days=1),
+        event_time="10:00",
+        total_seats=50,
+        available_seats=50,
+        created_by=fac.id,
+        organizer_name=fac.name,
+        organizer_department="CS",
+    )
+    ok1, _, reg1 = db_service.create_registration_atomic(ev.id, stu1.id, ticket_code="TKT-REV-1")
+    ok2, _, _reg2 = db_service.create_registration_atomic(ev.id, stu2.id, ticket_code="TKT-REV-2")
+    assert ok1 and ok2
+
+    # Mark 1 of 2 registrations attended
+    db_service.get_firestore_db().collection("registrations").document(str(reg1.id)).update({
+        "status": "attended",
+        "checked_in_at": datetime.now(timezone.utc),
+    })
+
+    # Prime report cache before feedback is submitted
+    r_before = client.get(f"/api/events/{ev.id}/report", headers={"Authorization": f"Bearer {admin_tok}"})
+    assert r_before.status_code == 200
+    assert r_before.json()["feedback"]["total_responses"] == 0
+    assert r_before.json()["feedback"]["average_rating"] == 0.0
+
+    # Student submits a review -> report cache must invalidate immediately
+    sub = client.post(
+        "/api/feedback",
+        headers={"Authorization": f"Bearer {stu1_tok}"},
+        json={"event_id": ev.id, "rating": 5, "comment": "Well organized hackathon!"},
+    )
+    assert sub.status_code == 201
+
+    # Both faculty and admin can inspect event review report
+    for tok in (fac_tok, admin_tok):
+        rep = client.get(f"/api/events/{ev.id}/report", headers={"Authorization": f"Bearer {tok}"})
+        assert rep.status_code == 200
+        body = rep.json()
+        assert body["summary"]["present_attendees"] == 1
+        assert body["summary"]["absent_attendees"] == 1
+        assert body["summary"]["attendance_rate"] == 50.0
+        assert body["branch_breakdown"] == [
+            {"department": "Computer Science", "registered": 2, "attended": 1, "certificates": 0}
+        ]
+        assert body["feedback"]["total_responses"] == 1
+        assert body["feedback"]["average_rating"] == 5.0
+        assert body["feedback"]["recent_feedback"][0]["comment"] == "Well organized hackathon!"
+
+    # Faculty reviews endpoint returns enriched event review list
+    fac_fb = client.get("/api/feedback/faculty", headers={"Authorization": f"Bearer {fac_tok}"})
+    assert fac_fb.status_code == 200
+    assert fac_fb.json()["total_responses"] == 1
+    assert fac_fb.json()["recent_feedback"][0]["event_title"] == "Review Test Event"
+
+
+def test_admin_reports_certificates_chatbot_and_ws_scoping(client, fake_db):
+    fac, fac_tok = _seed_user(name="Prof Rep", email="profrep@college.edu", role=RoleEnum.faculty, department="CS")
+    _admin, admin_tok = _seed_user(name="Admin Rep", email="adminrep@college.edu", role=RoleEnum.admin, department="Admin")
+    stu, stu_tok = _seed_user(name="Stu Rep", email="sturep@college.edu", role=RoleEnum.student, department="CS", reg_no="REP-101")
+    vol, vol_tok = _seed_user(name="Vol Rep", email="volrep@college.edu", role=RoleEnum.volunteer, department="IT")
+
+    ev = db_service.create_event(
+        title="Annual Tech Expo",
+        description="Institutional innovation showcase",
+        category="Technical",
+        venue="Main Hall",
+        event_date=date.today() + timedelta(days=2),
+        event_time="10:00",
+        total_seats=40,
+        available_seats=40,
+        created_by=fac.id,
+        organizer_name=fac.name,
+        organizer_department="CS",
+    )
+    ok, _, reg = db_service.create_registration_atomic(ev.id, stu.id, ticket_code="TKT-REP-1")
+    assert ok
+
+    # Seed feedback & certificate issued by faculty
+    assert client.post(
+        "/api/feedback",
+        headers={"Authorization": f"Bearer {stu_tok}"},
+        json={"event_id": ev.id, "rating": 4, "comment": "Great venue and sessions!"},
+    ).status_code == 201
+
+    db_service.create_certificate(
+        registration_number="REP-101",
+        event_id=ev.id,
+        title="Expo Merit Certificate",
+        file_path="uploads/certificates/sample_rep.pdf",
+        uploaded_by=fac.id,
+        student_id=stu.id,
+        student_name=stu.name,
+        event_title=ev.title,
+    )
+
+    # Admin can access all institutional certificates and all roster PDFs
+    certs_res = client.get("/api/certificates/faculty/uploaded", headers={"Authorization": f"Bearer {admin_tok}"})
+    assert certs_res.status_code == 200
+    assert len(certs_res.json()) == 1
+
+    for pdf_path in (
+        "/api/admin/reports/faculty/all/pdf",
+        "/api/faculty/reports/students/all/pdf",
+        "/api/faculty/reports/volunteers/all/pdf",
+    ):
+        pdf_res = client.get(pdf_path, headers={"Authorization": f"Bearer {admin_tok}"})
+        assert pdf_res.status_code == 200
+        assert pdf_res.headers.get("content-type", "").startswith("application/pdf")
+        assert pdf_res.content[:4] == b"%PDF"
+
+    # Admin sees all reviews & organizer received real-time notification on feedback submit
+    adm_fb = client.get("/api/feedback/faculty", headers={"Authorization": f"Bearer {admin_tok}"})
+    assert adm_fb.status_code == 200
+    assert adm_fb.json()["total_responses"] == 1
+    assert any("New Event Review Submitted" in n.title for n in db_service.list_notifications(fac.id))
+
+    # Chatbot answers role-specific questions using live database records
+    for tok, msg, expected in [
+        (stu_tok, "Show my reviews", "Annual Tech Expo"),
+        (stu_tok, "Is my registration confirmed?", reg.ticket_code),
+        (fac_tok, "What did students say in reviews?", "Annual Tech Expo"),
+        (vol_tok, "Which events am I assigned to?", "Annual Tech Expo"),
+        (admin_tok, "Show event reviews", "Annual Tech Expo"),
+        (admin_tok, "Show reports", "Reports & Exports"),
+        (admin_tok, "Show notifications", "Notification"),
+    ]:
+        bot_res = client.post(
+            "/api/chatbot/ask",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"message": msg, "history": []},
+        )
+        assert bot_res.status_code == 200
+        assert expected in bot_res.json()["reply"]

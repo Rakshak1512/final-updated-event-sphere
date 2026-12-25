@@ -82,6 +82,9 @@ export function AuthProvider({ children }) {
 
     persistSession(data);
     setUser(data.user);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("sems-auth-changed"));
+    }
 
     // 2. Synchronize Firebase Authentication client session if configured
     if (firebaseConfigured) {
@@ -144,6 +147,9 @@ export function AuthProvider({ children }) {
     });
     persistSession(data);
     setUser(data.user);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("sems-auth-changed"));
+    }
     return data.user;
   };
 
@@ -168,6 +174,9 @@ export function AuthProvider({ children }) {
       // Storage access errors safely caught
     }
     setUser(null);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("sems-auth-changed"));
+    }
   };
 
   const deleteAccount = async () => {

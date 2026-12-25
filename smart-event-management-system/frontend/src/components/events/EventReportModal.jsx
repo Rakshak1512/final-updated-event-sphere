@@ -330,7 +330,7 @@ export default function EventReportModal({ eventId, eventTitle, isOpen, onClose 
                       <h4 className="text-sm font-bold text-white flex items-center gap-2">
                         <span>Event Feedback & Review Sentiment</span>
                         <span className="text-xs px-2.5 py-0.5 rounded-full font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                          ★ {feedback.average_rating || 5.0} / 5.0
+                          ★ {(feedback.total_responses || 0) > 0 ? Number(feedback.average_rating || 0).toFixed(1) : "0.0"} / 5.0
                         </span>
                       </h4>
                       <span className="text-xs text-slate-400">
@@ -340,17 +340,22 @@ export default function EventReportModal({ eventId, eventTitle, isOpen, onClose 
 
                     {feedback.recent_feedback && feedback.recent_feedback.length > 0 ? (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                        {feedback.recent_feedback.slice(0, 4).map((f, i) => (
-                          <div key={i} className="p-3 rounded-lg bg-slate-800/60 border border-slate-700/50 space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-white">{f.student_name || "Student Attendee"}</span>
-                              <span className="text-amber-400 font-bold">
-                                {"★".repeat(Number(f.rating) || 5)}{"☆".repeat(5 - (Number(f.rating) || 5))}
-                              </span>
+                        {feedback.recent_feedback.slice(0, 4).map((f, i) => {
+                          const reviewText = f.comment || f.comments || "";
+                          return (
+                            <div key={f.id || i} className="p-3 rounded-lg bg-slate-800/60 border border-slate-700/50 space-y-1">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-semibold text-white">{f.student_name || "Student Attendee"}</span>
+                                <span className="text-amber-400 font-bold">
+                                  {"★".repeat(Number(f.rating) || 5)}{"☆".repeat(5 - (Number(f.rating) || 5))}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-300 italic">
+                                {reviewText ? `"${reviewText}"` : "No written comment provided."}
+                              </p>
                             </div>
-                            <p className="text-xs text-slate-300 italic">"{f.comments || "Great session, well organized!"}"</p>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     ) : (
                       <p className="text-xs text-slate-400 italic">No feedback entries recorded yet for this event.</p>
@@ -446,43 +451,48 @@ export default function EventReportModal({ eventId, eventTitle, isOpen, onClose 
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                          {filteredAttendees.map((att) => (
-                            <tr key={att.registration_id} className="hover:bg-slate-800/40 transition-colors">
-                              <td className="px-4 py-2 font-medium text-white">
-                                <div>{att.user_name}</div>
-                                <div className="text-[10px] text-slate-500">{att.user_email}</div>
-                              </td>
-                              <td className="px-4 py-2 font-mono text-[11px]">{att.registration_number || "—"}</td>
-                              <td className="px-4 py-2">{att.department || "General"}</td>
-                              <td className="px-4 py-2">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                                    att.status === "confirmed"
-                                      ? "bg-emerald-500/20 text-emerald-300"
-                                      : att.status === "rejected"
-                                      ? "bg-rose-500/20 text-rose-300"
-                                      : "bg-amber-500/20 text-amber-300"
-                                  }`}
-                                >
-                                  {att.status}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                                    att.attended
-                                      ? "bg-cyan-500/20 text-cyan-300"
-                                      : "bg-slate-700/40 text-slate-400"
-                                  }`}
-                                >
-                                  {att.attended ? "Present" : "Absent"}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2 text-slate-400 text-[11px]">
-                                {att.registered_at ? formatDate(att.registered_at) : "—"}
-                              </td>
-                            </tr>
-                          ))}
+                          {filteredAttendees.map((att, idx) => {
+                            const isPresent = att.attendance_status === "Present" || Boolean(att.attended);
+                            const normalizedStatus = (att.status || "approved").toLowerCase();
+                            const isPositiveStatus = ["confirmed", "approved", "attended", "completed"].includes(normalizedStatus);
+                            return (
+                              <tr key={att.registration_id || idx} className="hover:bg-slate-800/40 transition-colors">
+                                <td className="px-4 py-2 font-medium text-white">
+                                  <div>{att.student_name || att.user_name || "Participant"}</div>
+                                  <div className="text-[10px] text-slate-500">{att.email || att.user_email || "—"}</div>
+                                </td>
+                                <td className="px-4 py-2 font-mono text-[11px]">{att.registration_number || "—"}</td>
+                                <td className="px-4 py-2">{att.department || "General"}</td>
+                                <td className="px-4 py-2">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                      isPositiveStatus
+                                        ? "bg-emerald-500/20 text-emerald-300"
+                                        : normalizedStatus === "rejected" || normalizedStatus === "cancelled"
+                                        ? "bg-rose-500/20 text-rose-300"
+                                        : "bg-amber-500/20 text-amber-300"
+                                    }`}
+                                  >
+                                    {att.status || "approved"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                      isPresent
+                                        ? "bg-cyan-500/20 text-cyan-300"
+                                        : "bg-slate-700/40 text-slate-400"
+                                    }`}
+                                  >
+                                    {isPresent ? "Present" : "Absent"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2 text-slate-400 text-[11px]">
+                                  {att.registered_at ? formatDate(att.registered_at) : "—"}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

@@ -41,18 +41,18 @@ export default function FacultyAnalytics() {
   const eventPerf = data.event_performance || [];
   const deptMap = data.department_participation || {};
   const funnel = data.attendance_funnel || {
-    views: 120,
-    registrations: 45,
-    confirmed: 42,
-    checked_in: 38,
-    completed: 36,
+    views: 0,
+    registrations: 0,
+    confirmed: 0,
+    checked_in: 0,
+    completed: 0,
   };
   const feedback = data.feedback_insights || {
-    average_rating: 4.8,
-    total_reviews: 32,
-    positive: 88,
-    neutral: 9,
-    negative: 3,
+    average_rating: 0,
+    total_reviews: 0,
+    positive: 0,
+    neutral: 0,
+    negative: 0,
   };
   const activityLogs = data.faculty_activity || [];
 
@@ -106,25 +106,25 @@ export default function FacultyAnalytics() {
         <StatCard
           icon={<FiCheckCircle />}
           label="Total Attendance"
-          value={data.total_attendance || data.total_registrations_received}
+          value={data.total_attendance ?? 0}
           accent="#22c55e"
         />
         <StatCard
           icon={<FiAward />}
           label="Certificates Issued"
-          value={data.total_certificates_issued}
+          value={data.total_certificates_issued ?? 0}
           accent="#d946ef"
         />
         <StatCard
           icon={<FiTrendingUp />}
           label="Avg Attendance Rate"
-          value={`${data.average_attendance_rate || 85}%`}
+          value={`${data.average_attendance_rate ?? 0}%`}
           accent="#f59e0b"
         />
         <StatCard
           icon={<FiStar />}
           label="Avg Event Rating"
-          value={`${feedback.average_rating || 4.8} ★`}
+          value={`${feedback.average_rating ?? 0} ★`}
           accent="#eab308"
         />
       </div>

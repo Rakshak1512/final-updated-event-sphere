@@ -1878,6 +1878,17 @@ def get_certificates_by_faculty(uploaded_by: int) -> List[Certificate]:
     return certs
 
 
+def get_all_certificates(limit: int = 500) -> List[Certificate]:
+    """Return institutional certificates across all issuers for admin reporting."""
+    db = get_firestore_db()
+    docs = db.collection("certificates").limit(limit).stream()
+    certs = [c for d in docs if (c := Certificate.from_dict(d.to_dict())) is not None]
+    for c in certs:
+        _enrich_certificate(c)
+    certs.sort(key=lambda c: c.uploaded_at, reverse=True)
+    return certs
+
+
 def update_certificate(certificate_id: int, updates: dict) -> Optional[Certificate]:
     db = get_firestore_db()
     doc_ref = db.collection("certificates").document(str(certificate_id))
@@ -1936,6 +1947,18 @@ def create_notification(
         created_at=datetime.now(timezone.utc),
     )
     db.collection("notifications").document(str(notif_id)).set(notif.to_dict())
+    try:
+        from app.services.websocket_manager import notify_user_sync
+
+        notify_user_sync(
+            user_id,
+            {
+                "type": "NOTIFICATION_CREATED",
+                "notification_id": notif.id,
+            },
+        )
+    except Exception:
+        pass
     return notif
 
 
@@ -1949,6 +1972,7 @@ def list_notifications(
     docs = (
         db.collection("notifications")
         .where("user_id", "==", int(user_id))
+        .limit(100)
         .stream()
     )
     results: List[Notification] = []
@@ -3099,19 +3123,19 @@ def create_feedback(
         created_at=datetime.now(timezone.utc),
     )
     db.collection("feedbacks").document(str(fb_id)).set(fb.to_dict())
+    invalidate_event_caches(event_id)
     return True, "Feedback submitted successfully", fb
 
 
 def get_event_feedbacks(event_id: int) -> List[Feedback]:
     db = get_firestore_db()
     docs = db.collection("feedbacks").where("event_id", "==", int(event_id)).stream()
-    feedbacks = [Feedback.from_dict(d.to_dict()) for d in docs]
-    feedbacks.sort(key=lambda f: f.created_at, reverse=True)
+    feedbacks = [fb for fb in (Feedback.from_dict(d.to_dict()) for d in docs) if fb is not None]
+    feedbacks.sort(key=lambda f: _safe_dt_sort_key(f.created_at), reverse=True)
     return feedbacks
 
 
 def get_event_feedback_summary(event_id: int) -> dict:
-    db = get_firestore_db()
     event = get_event_by_id(event_id)
     event_title = event.title if event else "Campus Event"
 
@@ -3125,7 +3149,7 @@ def get_event_feedback_summary(event_id: int) -> dict:
         total_rating += f.rating
 
     total_responses = len(feedbacks)
-    avg = round(total_rating / max(1, total_responses), 1) if total_responses > 0 else 5.0
+    avg = round(total_rating / total_responses, 1) if total_responses > 0 else 0.0
 
     return {
         "event_id": event_id,
@@ -3133,28 +3157,53 @@ def get_event_feedback_summary(event_id: int) -> dict:
         "average_rating": avg,
         "total_responses": total_responses,
         "rating_distribution": dist,
-        "recent_feedback": [f.to_dict() for f in feedbacks[:15]],
+        "recent_feedback": [f.to_dict() for f in feedbacks[:25]],
     }
 
 
-def get_faculty_feedback_summary(faculty_id: int) -> dict:
-    # Never leak feedback from unrelated faculty events. Admins use the
-    # dedicated event report endpoint to review institution-wide feedback.
-    events = get_events_by_organizer(faculty_id)
+def get_faculty_feedback_summary(
+    faculty_id: int,
+    include_all: bool = False,
+    event_id: Optional[int] = None,
+) -> dict:
+    # Scope to events organized by this faculty member (unless Admin).
+    events = get_all_events() if include_all else get_events_by_organizer(faculty_id)
+    if event_id is not None:
+        events = [ev for ev in events if int(ev.id) == int(event_id)]
 
     all_feedbacks = []
+    per_event = []
     for ev in events:
-        all_feedbacks.extend(get_event_feedbacks(ev.id))
+        ev_fbs = get_event_feedbacks(ev.id)
+        ev_total = len(ev_fbs)
+        ev_avg = round(sum(f.rating for f in ev_fbs) / ev_total, 1) if ev_total > 0 else 0.0
+        per_event.append({
+            "event_id": ev.id,
+            "event_title": ev.title,
+            "event_date": str(ev.event_date) if ev.event_date else None,
+            "category": ev.category,
+            "total_responses": ev_total,
+            "average_rating": ev_avg,
+        })
+        for fb in ev_fbs:
+            item = fb.to_dict()
+            item["event_title"] = ev.title
+            item["event_date"] = str(ev.event_date) if ev.event_date else None
+            item["event_category"] = ev.category
+            all_feedbacks.append((fb.created_at, item))
+
+    all_feedbacks.sort(key=lambda pair: _safe_dt_sort_key(pair[0]), reverse=True)
+    enriched_list = [pair[1] for pair in all_feedbacks]
 
     dist = {"5": 0, "4": 0, "3": 0, "2": 0, "1": 0}
     total_rating = 0
-    for f in all_feedbacks:
-        r_str = str(f.rating)
+    for item in enriched_list:
+        r_str = str(item.get("rating", 0))
         if r_str in dist:
             dist[r_str] += 1
-        total_rating += f.rating
+        total_rating += int(item.get("rating", 0))
 
-    total_responses = len(all_feedbacks)
+    total_responses = len(enriched_list)
     avg = round(total_rating / total_responses, 1) if total_responses > 0 else 0.0
 
     return {
@@ -3162,7 +3211,8 @@ def get_faculty_feedback_summary(faculty_id: int) -> dict:
         "average_rating": avg,
         "total_responses": total_responses,
         "rating_distribution": dist,
-        "recent_feedback": [f.to_dict() for f in all_feedbacks[:15]],
+        "events": per_event,
+        "recent_feedback": enriched_list[:50],
     }
 
 
@@ -3982,7 +4032,7 @@ def get_event_report_data(event_id: int) -> Optional[dict]:
             "attendance_rate": att_rate,
             "certificates_issued": cert_count,
             "certificates_pending": pending_certs,
-            "average_rating": feedback_summary.get("average_rating", 5.0),
+            "average_rating": feedback_summary.get("average_rating", 0.0),
             "total_feedback_responses": feedback_summary.get("total_responses", 0),
             "generated_at": datetime.now(timezone.utc).isoformat(),
         },

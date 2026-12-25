@@ -55,6 +55,15 @@ export default function ReportConfigModal({
   const [loadingData, setLoadingData] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [previewData, setPreviewData] = useState(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null);
+  const [generatingPdfPreview, setGeneratingPdfPreview] = useState(false);
+
+  // Revoke previous blob URL to prevent memory leaks
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    };
+  }, [pdfPreviewUrl]);
 
   // Sync defaults whenever opened or reportKey changes
   useEffect(() => {
@@ -70,6 +79,10 @@ export default function ReportConfigModal({
       setStartDate("");
       setEndDate("");
       setPreviewData(null);
+      setPdfPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       setActiveTab("config");
     }
   }, [open, reportKey, defaultTitle, defaultSubtitle, defaultOrientation]);
@@ -153,6 +166,38 @@ export default function ReportConfigModal({
     }
   };
 
+  // Switch to Live Rendered PDF Preview
+  const handleOpenPdfPreview = async () => {
+    setGeneratingPdfPreview(true);
+    try {
+      const data = await loadReportData();
+      if (!data) return;
+      const doc = await generateCustomReportPDF({
+        title,
+        subtitle,
+        headers: data.headers || [],
+        rows: data.rows || [],
+        orientation,
+        includeSummary,
+        summaryCards: data.summaryCards || [],
+        metadata: data.metadata || [],
+        returnDoc: true,
+      });
+      const blob = doc.output("blob");
+      const nextUrl = URL.createObjectURL(blob);
+      setPdfPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+      setActiveTab("pdf");
+    } catch (err) {
+      console.error("PDF preview failed:", err);
+      toast.error("Could not render PDF preview.");
+    } finally {
+      setGeneratingPdfPreview(false);
+    }
+  };
+
   // Trigger PDF Generation
   const handleDownloadPDF = async () => {
     setDownloading(true);
@@ -221,7 +266,7 @@ export default function ReportConfigModal({
           <button
             type="button"
             onClick={handleOpenPreview}
-            disabled={loadingData}
+            disabled={loadingData || generatingPdfPreview}
             className="btn btn-sm"
             style={{
               background: activeTab === "preview" ? "var(--gradient-primary)" : "transparent",
@@ -234,7 +279,26 @@ export default function ReportConfigModal({
               padding: "7px 16px",
             }}
           >
-            <FiEye size={14} /> Live Preview {loadingData ? "..." : ""}
+            <FiEye size={14} /> Table Preview {loadingData ? "..." : ""}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenPdfPreview}
+            disabled={loadingData || generatingPdfPreview}
+            className="btn btn-sm"
+            style={{
+              background: activeTab === "pdf" ? "var(--gradient-primary)" : "transparent",
+              color: activeTab === "pdf" ? "#ffffff" : "var(--text-secondary)",
+              border: activeTab === "pdf" ? "none" : "1px solid var(--border-color)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              borderRadius: 10,
+              padding: "7px 16px",
+            }}
+          >
+            <FiFileText size={14} /> PDF Preview {generatingPdfPreview ? "..." : ""}
           </button>
         </div>
 
@@ -633,7 +697,51 @@ export default function ReportConfigModal({
               </>
             ) : (
               <div style={{ padding: "30px 0", textAlign: "center", color: "var(--text-secondary)" }}>
-                Click "Live Preview" to compile and inspect data before generating the PDF.
+                Click "Table Preview" to compile and inspect data before generating the PDF.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: PDF DOCUMENT PREVIEW */}
+        {activeTab === "pdf" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {generatingPdfPreview ? (
+              <div style={{ padding: "50px 0", textAlign: "center", color: "var(--text-secondary)" }}>
+                <FiRefreshCw className="spin-icon" size={24} style={{ marginBottom: 10 }} />
+                <p style={{ margin: 0 }}>Rendering official PDF document preview...</p>
+              </div>
+            ) : pdfPreviewUrl ? (
+              <>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                    Interactive PDF Document Preview ({orientation.toUpperCase()})
+                  </span>
+                  <a
+                    href={pdfPreviewUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-outline btn-sm"
+                    style={{ fontSize: 12, padding: "5px 12px" }}
+                  >
+                    <FiEye size={13} /> Open in New Tab
+                  </a>
+                </div>
+                <iframe
+                  src={pdfPreviewUrl}
+                  title="Official PDF Report Preview"
+                  style={{
+                    width: "100%",
+                    height: 410,
+                    border: "1px solid var(--border-color)",
+                    borderRadius: 12,
+                    background: "#ffffff",
+                  }}
+                />
+              </>
+            ) : (
+              <div style={{ padding: "30px 0", textAlign: "center", color: "var(--text-secondary)" }}>
+                Click "PDF Preview" to view the rendered PDF layout.
               </div>
             )}
           </div>

@@ -17,12 +17,13 @@ import {
   FiSearch,
   FiAlertCircle,
   FiFileText,
+  FiStar,
 } from "react-icons/fi";
 import PublicNavbar from "../../components/landing/PublicNavbar.jsx";
 import PublicFooter from "../../components/landing/PublicFooter.jsx";
 import { SkeletonCard } from "../../components/ui/Loader.jsx";
 import Modal from "../../components/ui/Modal.jsx";
-import { eventService, registrationService } from "../../api/services.js";
+import { eventService, registrationService, feedbackService } from "../../api/services.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useRealtime } from "../../context/RealtimeContext.jsx";
 import { fileUrl, formatDate } from "../../utils/format.js";
@@ -42,6 +43,11 @@ export default function EventDetail({ embedded = false }) {
   const [myTeam, setMyTeam] = useState(null);
   const [qrModal, setQrModal] = useState(null);
   const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [eventFeedback, setEventFeedback] = useState(null);
+  const [hasReviewed, setHasReviewed] = useState(false);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
 
   // Team Registration Modal State
   const [teamModalOpen, setTeamModalOpen] = useState(false);
@@ -69,6 +75,12 @@ export default function EventDetail({ embedded = false }) {
           .get(id)
           .then(({ data }) => setEvent(data))
           .catch(() => {});
+        if (user) {
+          feedbackService
+            .getEventFeedback(id)
+            .then(({ data: fbData }) => setEventFeedback(fbData))
+            .catch(() => {});
+        }
         if (user && user.role === "student") {
           registrationService
             .my()
@@ -89,7 +101,20 @@ export default function EventDetail({ embedded = false }) {
       .get(id)
       .then(({ data }) => {
         setEvent(data);
+        if (user) {
+          feedbackService
+            .getEventFeedback(id)
+            .then(({ data: fbData }) => setEventFeedback(fbData))
+            .catch(() => {});
+        }
         if (user && user.role === "student") {
+          feedbackService
+            .getMyFeedbacks()
+            .then(({ data: myFbs }) => {
+              const list = Array.isArray(myFbs) ? myFbs : [];
+              setHasReviewed(list.some((item) => Number(item.event_id) === Number(id)));
+            })
+            .catch(() => {});
           registrationService
             .my()
             .then(({ data: myRegs }) => {
@@ -225,6 +250,29 @@ export default function EventDetail({ embedded = false }) {
       toast.error(err.response?.data?.detail || "Team registration failed.");
     } finally {
       setTeamSubmitting(false);
+    }
+  };
+
+  const handleSubmitDetailReview = async (e) => {
+    e.preventDefault();
+    if (!event?.id) return;
+    setReviewSubmitting(true);
+    try {
+      await feedbackService.submit({
+        event_id: Number(event.id),
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+      });
+      setHasReviewed(true);
+      setReviewComment("");
+      setReviewRating(5);
+      toast.success("Thanks! Your review has been submitted.");
+      const { data: fbData } = await feedbackService.getEventFeedback(event.id);
+      setEventFeedback(fbData);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not submit your review.");
+    } finally {
+      setReviewSubmitting(false);
     }
   };
 
@@ -386,23 +434,21 @@ export default function EventDetail({ embedded = false }) {
               </div>
             ) : user && (["faculty", "admin"].includes((user.role || "").toLowerCase())) ? (
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center" }}>
-                {(user.role || "").toLowerCase() === "admin" && (
-                  <Link
-                    to={`/admin/events/${event.id}/report`}
-                    state={{ from: location.pathname }}
-                    className="btn btn-primary"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 8,
-                      background: "linear-gradient(135deg, #8b5cf6, #ec4899)",
-                      border: "none",
-                      boxShadow: "0 4px 14px rgba(139, 92, 246, 0.35)",
-                    }}
-                  >
-                    <FiFileText size={16} /> Review Report
-                  </Link>
-                )}
+                <Link
+                  to={`/${(user.role || "").toLowerCase() === "admin" ? "admin" : "faculty"}/events/${event.id}/report`}
+                  state={{ from: location.pathname }}
+                  className="btn btn-primary"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                    background: "linear-gradient(135deg, #8b5cf6, #ec4899)",
+                    border: "none",
+                    boxShadow: "0 4px 14px rgba(139, 92, 246, 0.35)",
+                  }}
+                >
+                  <FiFileText size={16} /> Review Report
+                </Link>
                 <Link
                   to={`${(user.role || "").toLowerCase() === "admin" ? "/admin/registrations" : "/faculty/registrations"}?eventId=${event.id}`}
                   state={{ eventId: event.id, from: location.pathname }}
@@ -444,6 +490,106 @@ export default function EventDetail({ embedded = false }) {
                   >
                     <FiUsers /> Register as Team
                   </button>
+                )}
+              </div>
+            )}
+
+            {/* PARTICIPANT REVIEWS & RATINGS SECTION */}
+            {user && (
+              <div
+                style={{
+                  marginTop: 28,
+                  padding: 20,
+                  borderRadius: 14,
+                  background: "var(--bg-base)",
+                  border: "1px solid var(--border-color)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+                  <h4 style={{ fontSize: 15, fontWeight: 700, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+                    <FiStar color="#facc15" /> Participant Reviews & Ratings
+                  </h4>
+                  {eventFeedback && eventFeedback.total_responses > 0 && (
+                    <span style={{ fontSize: 13, fontWeight: 700, color: "#facc15" }}>
+                      ★ {Number(eventFeedback.average_rating || 0).toFixed(1)} / 5.0 ({eventFeedback.total_responses}{" "}
+                      review{eventFeedback.total_responses === 1 ? "" : "s"})
+                    </span>
+                  )}
+                </div>
+
+                {user.role === "student" && registration && !hasReviewed && (
+                  <form
+                    onSubmit={handleSubmitDetailReview}
+                    style={{
+                      marginBottom: 16,
+                      padding: 14,
+                      borderRadius: 12,
+                      background: "var(--bg-glass)",
+                      border: "1px solid rgba(139, 92, 246, 0.25)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>Rate this event:</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setReviewRating(star)}
+                            disabled={reviewSubmitting}
+                            style={{ border: "none", background: "transparent", cursor: "pointer", padding: 3, color: star <= reviewRating ? "#f59e0b" : "var(--text-muted)" }}
+                          >
+                            <FiStar size={20} fill={star <= reviewRating ? "currentColor" : "none"} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <textarea
+                      className="form-input"
+                      rows={2}
+                      maxLength={1000}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Share your review (optional)..."
+                      disabled={reviewSubmitting}
+                    />
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={reviewSubmitting}>
+                        {reviewSubmitting ? "Submitting..." : "Submit Review"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {eventFeedback && (eventFeedback.recent_feedback || []).length > 0 ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {eventFeedback.recent_feedback.map((rev, idx) => (
+                      <div
+                        key={rev.id || idx}
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: 10,
+                          border: "1px solid var(--border-color)",
+                          fontSize: 13,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                          <span style={{ fontWeight: 600 }}>{rev.student_name || "Verified Student"}</span>
+                          <span style={{ color: "#facc15", fontWeight: 700 }}>★ {rev.rating}/5</span>
+                        </div>
+                        <div style={{ color: "var(--text-secondary)", fontSize: 12.5 }}>
+                          {rev.comment ? `"${rev.comment}"` : "No written comment provided."}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+                    No participant reviews recorded for this event yet.
+                  </p>
                 )}
               </div>
             )}
