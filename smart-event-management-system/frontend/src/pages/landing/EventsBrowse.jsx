@@ -105,7 +105,7 @@ export default function EventsBrowse({ embedded = false }) {
       setCalendarLoading(true);
       const params = {
         page: 1,
-        page_size: 250,
+        page_size: 100,
         sort_by: "event_date",
         sort_order: "asc",
       };

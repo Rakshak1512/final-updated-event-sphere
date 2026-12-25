@@ -222,6 +222,51 @@ def _format_datetime(dt: Optional[datetime]) -> str:
         return str(dt)
 
 
+def _append_unified_header(
+    story: list,
+    styles: dict,
+    title_text: str,
+    subtitle_text: str,
+    status_text: str,
+    content_width_mm: float = 267.0,
+):
+    """Render the unified EventSphere header (logo, indigo accent lines, title, timestamp)."""
+    logo_flowable = _find_logo_image()
+    brand_sub = Paragraph(f"<b>EVENTSPHERE</b> &bull; {_esc(subtitle_text)}", styles["brand"])
+    title_para = Paragraph(f"<b>{_esc(title_text.upper())}</b>", styles["title"])
+    meta_para = Paragraph(
+        f"<b>Generated:</b> {_format_datetime(datetime.now(timezone.utc))} &bull; <b>Status:</b> {_esc(status_text)}",
+        styles["meta_val"],
+    )
+
+    if logo_flowable:
+        header_table = Table(
+            [[logo_flowable, [brand_sub, title_para, meta_para]]],
+            colWidths=[26 * mm, (content_width_mm - 26) * mm],
+        )
+        header_table.setStyle(
+            TableStyle([
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ])
+        )
+    else:
+        header_table = Table([[[brand_sub, title_para, meta_para]]], colWidths=[content_width_mm * mm])
+        header_table.setStyle(
+            TableStyle([
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ])
+        )
+
+    story.append(header_table)
+    story.append(Spacer(1, 3 * mm))
+    story.append(HRFlowable(width="100%", thickness=1.5, color=HexColor("#6366f1"), spaceAfter=3.5 * mm))
+
+
 def generate_student_approval_pdf(students: List[User], report_type_label: str) -> bytes:
     """
     Generate professional landscape A4 PDF report for Student Approvals.
@@ -239,33 +284,14 @@ def generate_student_approval_pdf(students: List[User], report_type_label: str) 
     styles = _get_report_styles()
     story = []
 
-    # 1. Header Banner Box
-    header_data = [
-        [
-            Paragraph("EVENTSPHERE", styles["brand"]),
-            Paragraph(f"<b>Report:</b> Student Approval Report", styles["meta_label"]),
-        ],
-        [
-            Paragraph("<b>Smart Event Management System</b>", styles["title"]),
-            Paragraph(f"<b>Report Type:</b> {report_type_label}", styles["meta_label"]),
-        ],
-        [
-            Paragraph("Institutional Academic Administration Directorate", styles["cell_muted"]),
-            Paragraph(f"<b>Generated Date:</b> {_format_datetime(datetime.now(timezone.utc))}", styles["meta_val"]),
-        ],
-    ]
-    header_table = Table(header_data, colWidths=[170 * mm, 97 * mm])
-    header_table.setStyle(
-        TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 1),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ])
+    _append_unified_header(
+        story,
+        styles,
+        title_text="Student Approval Report",
+        subtitle_text="Institutional Student Verification Ledger",
+        status_text=str(report_type_label or "All Students").upper(),
+        content_width_mm=267.0,
     )
-    story.append(header_table)
-    story.append(Spacer(1, 4 * mm))
 
     # 2. Summary Badge Bar
     pending_count = sum(1 for s in students if (s.approval_status or "PENDING").upper() == "PENDING")
@@ -406,33 +432,14 @@ def generate_faculty_approval_pdf(faculty_list: List[User], report_type_label: s
     styles = _get_report_styles()
     story = []
 
-    # 1. Header Banner Box
-    header_data = [
-        [
-            Paragraph("EVENTSPHERE", styles["brand"]),
-            Paragraph(f"<b>Report:</b> Faculty Approval Report", styles["meta_label"]),
-        ],
-        [
-            Paragraph("<b>Smart Event Management System</b>", styles["title"]),
-            Paragraph(f"<b>Report Type:</b> {report_type_label}", styles["meta_label"]),
-        ],
-        [
-            Paragraph("Institutional Academic & Faculty Governance Directorate", styles["cell_muted"]),
-            Paragraph(f"<b>Generated Date:</b> {_format_datetime(datetime.now(timezone.utc))}", styles["meta_val"]),
-        ],
-    ]
-    header_table = Table(header_data, colWidths=[170 * mm, 97 * mm])
-    header_table.setStyle(
-        TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 1),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ])
+    _append_unified_header(
+        story,
+        styles,
+        title_text="Faculty Approval Report",
+        subtitle_text="Institutional Faculty Governance Ledger",
+        status_text=str(report_type_label or "All Faculty").upper(),
+        content_width_mm=267.0,
     )
-    story.append(header_table)
-    story.append(Spacer(1, 4 * mm))
 
     # 2. Summary Badge Bar
     pending_count = sum(1 for f in faculty_list if (f.approval_status or "PENDING").upper() == "PENDING")
@@ -568,33 +575,14 @@ def generate_volunteer_approval_pdf(volunteers: List[User], report_type_label: s
     styles = _get_report_styles()
     story = []
 
-    # 1. Header Banner Box
-    header_data = [
-        [
-            Paragraph("EVENTSPHERE", styles["brand"]),
-            Paragraph("<b>Official Institutional Report</b>", styles["meta_label"]),
-        ],
-        [
-            Paragraph("<b>Volunteer Approval Report</b>", styles["title"]),
-            Paragraph(f"<b>Report Type:</b> {report_type_label}", styles["meta_label"]),
-        ],
-        [
-            Paragraph("Institutional Student & Volunteer Activities Board", styles["cell_muted"]),
-            Paragraph(f"<b>Generated Date:</b> {_format_datetime(datetime.now(timezone.utc))}", styles["meta_val"]),
-        ],
-    ]
-    header_table = Table(header_data, colWidths=[170 * mm, 97 * mm])
-    header_table.setStyle(
-        TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 1),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ])
+    _append_unified_header(
+        story,
+        styles,
+        title_text="Volunteer Approval Report",
+        subtitle_text="Institutional Volunteer Coordination Ledger",
+        status_text=str(report_type_label or "All Volunteers").upper(),
+        content_width_mm=267.0,
     )
-    story.append(header_table)
-    story.append(Spacer(1, 4 * mm))
 
     # 2. Summary Badge Bar
     pending_count = sum(1 for v in volunteers if (v.approval_status or "PENDING").upper() == "PENDING")
@@ -759,42 +747,14 @@ def generate_event_report_pdf(report_data: dict) -> bytes:
     branches = report_data.get("branch_breakdown", [])
 
     # 1. Header Banner with Brand Emblem Logo
-    logo_flowable = _find_logo_image()
-    title_text = f"<b>{_esc(str(event.get('title', 'Event')).upper())}</b>"
-
-    brand_sub = Paragraph("<b>EVENTSPHERE</b> &bull; Institutional Event Intelligence Report", styles["brand"])
-    ev_title_para = Paragraph(title_text, styles["title"])
-    meta_para = Paragraph(
-        f"<b>Generated:</b> {_format_datetime(datetime.now(timezone.utc))} &bull; <b>Status:</b> {_esc(str(event.get('status', 'Active')).upper())}",
-        styles["meta_val"],
+    _append_unified_header(
+        story,
+        styles,
+        title_text=str(event.get("title", "Event")),
+        subtitle_text="Institutional Event Intelligence Report",
+        status_text=str(event.get("status", "Active")).upper(),
+        content_width_mm=269.0,
     )
-
-    if logo_flowable:
-        header_table = Table(
-            [[logo_flowable, [brand_sub, ev_title_para, meta_para]]],
-            colWidths=[26 * mm, 243 * mm],
-        )
-        header_table.setStyle(
-            TableStyle([
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ])
-        )
-    else:
-        header_table = Table([[[brand_sub, ev_title_para, meta_para]]], colWidths=[269 * mm])
-        header_table.setStyle(
-            TableStyle([
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ])
-        )
-
-    story.append(header_table)
-    story.append(Spacer(1, 3 * mm))
-    story.append(HRFlowable(width="100%", thickness=1.5, color=HexColor("#6366f1"), spaceAfter=3 * mm))
 
     # 2. Event Profile Card Table
     coord_name = event.get("faculty_name") or event.get("organizer_name") or "Faculty Coordinator"

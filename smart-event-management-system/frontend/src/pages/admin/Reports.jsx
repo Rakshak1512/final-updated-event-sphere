@@ -42,12 +42,27 @@ export default function AdminReports() {
 
   const selectedEventReport = eventsList.find((item) => String(item.id) === String(selectedEventId)) || null;
 
+  const fetchAllEventsList = async () => {
+    const first = await eventService.list({ page: 1, page_size: 100 });
+    const items = [...(first?.data?.items || [])];
+    const total = first?.data?.total || items.length;
+    const totalPages = Math.ceil(total / 100);
+    if (totalPages > 1) {
+      const rest = await Promise.all(
+        Array.from({ length: totalPages - 1 }, (_, i) =>
+          eventService.list({ page: i + 2, page_size: 100 }).then(({ data }) => data?.items || []).catch(() => [])
+        )
+      );
+      rest.forEach((arr) => items.push(...arr));
+    }
+    return items;
+  };
+
   // Load events for event selector and keep refreshed in real time
   useEffect(() => {
     const loadEvents = () => {
-      eventService
-        .list({ page: 1, page_size: 500 })
-        .then(({ data }) => setEventsList(data.items || []))
+      fetchAllEventsList()
+        .then((items) => setEventsList(items))
         .catch((err) => console.log("Failed to load events for reports filter:", err));
     };
     loadEvents();
@@ -236,8 +251,7 @@ export default function AdminReports() {
   ];
 
   const fetchEventsReportData = async (config) => {
-    const { data } = await eventService.list({ page: 1, page_size: 500 });
-    let events = data.items || [];
+    let events = await fetchAllEventsList();
 
     // Filter event
     if (config.selectedEventId && config.selectedEventId !== "all") {
@@ -313,11 +327,7 @@ export default function AdminReports() {
   ];
 
   const fetchRegistrationsReportData = async (config) => {
-    let events = eventsList;
-    if (!events.length) {
-      const { data: evData } = await eventService.list({ page: 1, page_size: 500 });
-      events = evData.items || [];
-    }
+    let events = eventsList.length ? eventsList : await fetchAllEventsList();
 
     if (config.selectedEventId && config.selectedEventId !== "all") {
       events = events.filter((e) => String(e.id) === String(config.selectedEventId));
@@ -401,11 +411,7 @@ export default function AdminReports() {
   ];
 
   const fetchAttendanceReportData = async (config) => {
-    let events = eventsList;
-    if (!events.length) {
-      const { data: evData } = await eventService.list({ page: 1, page_size: 500 });
-      events = evData.items || [];
-    }
+    let events = eventsList.length ? eventsList : await fetchAllEventsList();
 
     if (config.selectedEventId && config.selectedEventId !== "all") {
       events = events.filter((e) => String(e.id) === String(config.selectedEventId));
@@ -484,11 +490,7 @@ export default function AdminReports() {
   ];
 
   const fetchResultsReportData = async (config) => {
-    let events = eventsList;
-    if (!events.length) {
-      const { data: evData } = await eventService.list({ page: 1, page_size: 500 });
-      events = evData.items || [];
-    }
+    let events = eventsList.length ? eventsList : await fetchAllEventsList();
 
     if (config.selectedEventId && config.selectedEventId !== "all") {
       events = events.filter((e) => String(e.id) === String(config.selectedEventId));

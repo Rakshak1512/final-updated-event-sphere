@@ -27,40 +27,110 @@ const getPdfFilename = (eventTitle, reportType) => {
   return `EventSphere_${cleanTitle}_${reportType}.pdf`;
 };
 
-// Common header drawer for PDF documents
-const drawHeader = (doc, title, subtitle, event) => {
+let cachedLogoPromise = null;
+
+/**
+ * Load and cache EventSphere brand logo as a PNG data URL for unified PDF headers.
+ */
+export const getEventSphereLogoDataUrl = () => {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  if (cachedLogoPromise) return cachedLogoPromise;
+
+  cachedLogoPromise = (async () => {
+    for (const url of ["/eventsphere-logo-master.png", "/apple-touch-icon.png"]) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+          return dataUrl;
+        }
+      } catch {
+        // Try next logo candidate
+      }
+    }
+    return null;
+  })();
+
+  return cachedLogoPromise;
+};
+
+/**
+ * Unified EventSphere Report Header (matches institutional ReportLab PDFs):
+ * - Top indigo accent bar (#6366f1)
+ * - Left EventSphere emblem logo
+ * - EVENTSPHERE • <subtitle> in #4f46e5, bold dark title in #1e1b4b, timestamp & status
+ * - Bottom indigo divider line
+ */
+export const drawUnifiedHeader = (doc, { title = "EventSphere Report", subtitle = "Institutional Campus Report", statusText = "OFFICIAL REPORT", logoDataUrl = null }) => {
   const pageWidth = doc.internal.pageSize.getWidth();
 
-  // Top header banner background
-  doc.setFillColor(79, 70, 229); // Primary Indigo #4f46e5
-  doc.rect(0, 0, pageWidth, 28, "F");
+  // Top accent bar
+  doc.setDrawColor(99, 102, 241); // #6366f1
+  doc.setLineWidth(0.75);
+  doc.line(14, 9, pageWidth - 14, 9);
 
-  // Secondary accent line
-  doc.setFillColor(168, 85, 247); // Purple accent #a855f7
-  doc.rect(0, 28, pageWidth, 2, "F");
+  let textStartX = 14;
+  if (logoDataUrl) {
+    try {
+      doc.addImage(logoDataUrl, "PNG", 14, 12.5, 19, 19);
+      textStartX = 37;
+    } catch {
+      textStartX = 14;
+    }
+  }
 
-  // Title text
-  doc.setTextColor(255, 255, 255);
+  // Brand line
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
-  doc.text("EventSphere", 14, 13);
+  doc.setFontSize(10.5);
+  doc.setTextColor(79, 70, 229); // #4f46e5
+  doc.text(`EVENTSPHERE  •  ${String(subtitle || "Institutional Report")}`.substring(0, 95), textStartX, 17);
 
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
-  doc.text("EventSphere", 14, 21);
-
+  // Main Title
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(14);
-  doc.text(title.toUpperCase(), pageWidth - 14, 18, { align: "right" });
+  doc.setFontSize(17);
+  doc.setTextColor(30, 27, 75); // #1e1b4b
+  doc.text(String(title || "REPORT").toUpperCase().substring(0, 60), textStartX, 24.5);
+
+  // Timestamp + Status
+  const utcStr = new Date().toISOString().replace("T", " ").substring(0, 19) + " UTC";
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Generated: ${utcStr}  •  Status: ${String(statusText || "OFFICIAL").toUpperCase()}`, textStartX, 30.5);
+
+  // Bottom divider
+  doc.setDrawColor(99, 102, 241);
+  doc.setLineWidth(0.55);
+  doc.line(14, 34, pageWidth - 14, 34);
+
+  return 39;
+};
+
+// Common header drawer for event-scoped PDF documents
+const drawHeader = async (doc, title, subtitle, event) => {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const logoDataUrl = await getEventSphereLogoDataUrl();
+  let y = drawUnifiedHeader(doc, {
+    title: event?.title ? `${event.title} — ${title}` : title,
+    subtitle: subtitle || "Institutional Event Report",
+    statusText: event?.status || "OFFICIAL REPORT",
+    logoDataUrl,
+  });
 
   // Event Details Box
   doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
 
-  let y = 36;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(14, y, pageWidth - 28, 22, 3, 3, "FD");
+  doc.roundedRect(14, y, pageWidth - 28, 20, 3, 3, "FD");
 
   doc.setFont("helvetica", "bold");
   doc.text("Event:", 18, y + 7);
@@ -68,9 +138,9 @@ const drawHeader = (doc, title, subtitle, event) => {
   doc.text(String(event?.title || "Event"), 32, y + 7);
 
   doc.setFont("helvetica", "bold");
-  doc.text("Category:", 18, y + 15);
+  doc.text("Category:", 18, y + 14);
   doc.setFont("helvetica", "normal");
-  doc.text(String(event?.category || "General"), 35, y + 15);
+  doc.text(String(event?.category || "General"), 35, y + 14);
 
   const col2X = pageWidth / 2 - 20;
   doc.setFont("helvetica", "bold");
@@ -80,22 +150,22 @@ const drawHeader = (doc, title, subtitle, event) => {
   doc.text(`${formatDate(event?.event_date)}${timeStr}`, col2X + 22, y + 7);
 
   doc.setFont("helvetica", "bold");
-  doc.text("Venue:", col2X, y + 15);
+  doc.text("Venue:", col2X, y + 14);
   doc.setFont("helvetica", "normal");
-  doc.text(String(event?.venue || "Venue"), col2X + 14, y + 15);
+  doc.text(String(event?.venue || "Venue"), col2X + 14, y + 14);
 
   const col3X = (pageWidth * 3) / 4 - 10;
   doc.setFont("helvetica", "bold");
-  doc.text("Generated:", col3X, y + 7);
+  doc.text("Report:", col3X, y + 7);
   doc.setFont("helvetica", "normal");
-  doc.text(new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), col3X + 20, y + 7);
+  doc.text(String(title || "Report").substring(0, 24), col3X + 15, y + 7);
 
   doc.setFont("helvetica", "bold");
-  doc.text("Status:", col3X, y + 15);
+  doc.text("Scope:", col3X, y + 14);
   doc.setFont("helvetica", "normal");
-  doc.text("Official Report", col3X + 14, y + 15);
+  doc.text("Official Roster", col3X + 14, y + 14);
 
-  return y + 28;
+  return y + 25;
 };
 
 // Add page numbering footer
@@ -121,7 +191,7 @@ const addPageNumbers = (doc) => {
 /**
  * 1. REGISTRATION REPORT PDF (ONLY APPROVED STUDENTS)
  */
-export const generateRegistrationReportPDF = ({ event, registrations, statusFilter = "active" }) => {
+export const generateRegistrationReportPDF = async ({ event, registrations, statusFilter = "active" }) => {
   // Filter registrations based on statusFilter ("active" by default, or "approved", "all")
   const targetList = (registrations || []).filter((r) => {
     const st = String(r.status || "").toLowerCase();
@@ -145,7 +215,7 @@ export const generateRegistrationReportPDF = ({ event, registrations, statusFilt
   ).length;
 
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-  const startY = drawHeader(doc, "Registration Report", "Official Event Registrations Roster", event);
+  const startY = await drawHeader(doc, "Registration Report", "Official Event Registrations Roster", event);
 
   // Summary Metrics Bar
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -269,7 +339,7 @@ export const generateRegistrationReportPDF = ({ event, registrations, statusFilt
 /**
  * 2. ATTENDANCE REPORT PDF (ONLY ATTENDED APPROVED STUDENTS)
  */
-export const generateAttendanceReportPDF = ({ event, registrations }) => {
+export const generateAttendanceReportPDF = async ({ event, registrations }) => {
   // Only students confirmed present via volunteer QR scan
   const attendedOnly = (registrations || []).filter(
     (r) =>
@@ -279,7 +349,7 @@ export const generateAttendanceReportPDF = ({ event, registrations }) => {
   );
 
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-  const startY = drawHeader(doc, "Attendance Report", "Official Verified Attendees", event);
+  const startY = await drawHeader(doc, "Attendance Report", "Official Verified Attendees", event);
 
   const pageWidth = doc.internal.pageSize.getWidth();
   doc.setFillColor(220, 252, 231); // Light green
@@ -365,9 +435,9 @@ export const generateAttendanceReportPDF = ({ event, registrations }) => {
 /**
  * 3. RESULTS REPORT PDF (DECLARED STANDINGS)
  */
-export const generateResultsReportPDF = ({ event, results }) => {
+export const generateResultsReportPDF = async ({ event, results }) => {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const startY = drawHeader(doc, "Results & Standings", "Official Event Standings", event);
+  const startY = await drawHeader(doc, "Results & Standings", "Official Event Standings", event);
 
   const tableHeaders = [
     [
@@ -436,9 +506,9 @@ export const generateResultsReportPDF = ({ event, results }) => {
 /**
  * 4. WINNERS REPORT PDF
  */
-export const generateWinnersReportPDF = ({ event, results }) => {
+export const generateWinnersReportPDF = async ({ event, results }) => {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const startY = drawHeader(doc, "Official Winners Roster", "Campus Award Winners", event);
+  const startY = await drawHeader(doc, "Official Winners Roster", "Campus Award Winners", event);
 
   const tableHeaders = [
     [
@@ -503,7 +573,7 @@ export const generateWinnersReportPDF = ({ event, results }) => {
  * Supports custom title, subtitle, date range, filters, column selection,
  * sorting, summary metrics cards, repeated multi-page headers, and selectable text.
  */
-export const generateCustomReportPDF = ({
+export const generateCustomReportPDF = async ({
   title = "EventSphere Report",
   subtitle = "Official Campus Report",
   event = null,
@@ -523,35 +593,16 @@ export const generateCustomReportPDF = ({
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-
-  // Top header banner background
-  doc.setFillColor(79, 70, 229); // Primary Indigo #4f46e5
-  doc.rect(0, 0, pageWidth, 28, "F");
-
-  // Secondary accent line
-  doc.setFillColor(168, 85, 247); // Purple accent #a855f7
-  doc.rect(0, 28, pageWidth, 2, "F");
-
-  // Title text
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
-  doc.text("EventSphere", 14, 13);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  doc.text("Smart Campus Management System", 14, 21);
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(13);
-  doc.text(String(title || "OFFICIAL REPORT").toUpperCase().substring(0, 48), pageWidth - 14, 18, {
-    align: "right",
+  const logoDataUrl = await getEventSphereLogoDataUrl();
+  let currentY = drawUnifiedHeader(doc, {
+    title,
+    subtitle,
+    statusText: `${rows.length} RECORDS`,
+    logoDataUrl,
   });
 
   // Metadata Details Card
-  let currentY = 36;
-  const metaBoxHeight = metadata && metadata.length > 3 ? 26 : 20;
+  const metaBoxHeight = metadata && metadata.length > 3 ? 24 : 18;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.roundedRect(14, currentY, pageWidth - 28, metaBoxHeight, 3, 3, "FD");
