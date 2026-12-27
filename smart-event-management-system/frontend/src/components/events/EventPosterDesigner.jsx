@@ -515,7 +515,7 @@ export default function EventPosterDesigner({
     drawPoster();
   }, [drawPoster]);
 
-  // Export as PNG File and attach directly to event creation form
+  // Export as compressed JPEG (~100KB vs 2MB PNG) for fast upload and attach to event form
   const handleApplyAsCover = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -533,9 +533,9 @@ export default function EventPosterDesigner({
           .toLowerCase()
           .replace(/[^a-z0-9]/g, "_")
           .slice(0, 28);
-        const fileName = `${safeTitle}_poster.png`;
-        const file = new File([blob], fileName, { type: "image/png" });
-        const dataUrl = canvas.toDataURL("image/png");
+        const fileName = `${safeTitle}_poster.jpg`;
+        const file = new File([blob], fileName, { type: "image/jpeg" });
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
 
         if (onApplyPoster) {
           onApplyPoster(file, dataUrl);
@@ -544,8 +544,8 @@ export default function EventPosterDesigner({
         }
         setExporting(false);
       },
-      "image/png",
-      0.96
+      "image/jpeg",
+      0.86
     );
   };
 

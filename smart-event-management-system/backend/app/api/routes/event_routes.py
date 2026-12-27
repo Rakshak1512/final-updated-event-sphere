@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from app.core.rate_limit import rate_limit_dep
 from app.db import firestore_service as db_service
@@ -14,6 +14,7 @@ from app.schemas.event_schema import (
     PaginatedEvents,
 )
 from app.services.pdf_report_service import generate_event_report_pdf
+from app.services.websocket_manager import notify_clients_sync
 from app.utils.file_utils import delete_file_if_exists, save_upload
 
 router = APIRouter(prefix="/api/events", tags=["Events"])
@@ -117,7 +118,7 @@ def get_event_poster(event_id: int):
 @router.post("", response_model=EventOut, status_code=status.HTTP_201_CREATED)
 async def create_event(
     title: str = Form(..., min_length=3, max_length=200),
-    description: str = Form(..., min_length=10, max_length=5000),
+    description: str = Form(..., min_length=2, max_length=5000),
     category: str = Form(..., min_length=2, max_length=100),
     venue: str = Form(..., min_length=2, max_length=200),
     event_date: str = Form(..., min_length=8, max_length=30),
@@ -156,14 +157,16 @@ async def create_event(
         rules=rules,
         requirements=requirements,
     )
+    notify_clients_sync({"type": "EVENT_CREATED"}, event_id=str(event.id))
     return event
 
 
 @router.put("/{event_id}", response_model=EventOut)
 async def update_event(
     event_id: int,
+    background_tasks: BackgroundTasks,
     title: Optional[str] = Form(None, min_length=3, max_length=200),
-    description: Optional[str] = Form(None, min_length=10, max_length=5000),
+    description: Optional[str] = Form(None, min_length=2, max_length=5000),
     category: Optional[str] = Form(None, min_length=2, max_length=100),
     venue: Optional[str] = Form(None, min_length=2, max_length=200),
     event_date: Optional[str] = Form(None, max_length=30),
@@ -249,16 +252,18 @@ async def update_event(
     updates["updated_by_name"] = current_user.name
     updated_event = db_service.update_event(event_id, updates)
 
-    # Record edit history if changes were made
+    # Record edit history off the critical response path for faster edits
     if changed_fields:
-        db_service.create_event_edit_history(
-            event_id=event_id,
-            faculty_id=current_user.id,
-            faculty_name=current_user.name,
-            action="update",
-            changed_fields=changed_fields,
+        background_tasks.add_task(
+            db_service.create_event_edit_history,
+            event_id,
+            current_user.id,
+            current_user.name,
+            "update",
+            changed_fields,
         )
 
+    notify_clients_sync({"type": "EVENT_UPDATED"}, event_id=str(event_id))
     return updated_event
 
 
@@ -276,6 +281,7 @@ def delete_event(
         delete_file_if_exists(event.poster_url)
 
     db_service.delete_event(event_id)
+    notify_clients_sync({"type": "EVENT_DELETED"}, event_id=str(event_id))
     return {"message": "Event deleted successfully"}
 
 

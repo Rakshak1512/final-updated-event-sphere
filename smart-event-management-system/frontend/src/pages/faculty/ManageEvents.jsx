@@ -26,6 +26,7 @@ import EventReportModal from "../../components/events/EventReportModal.jsx";
 import { eventService } from "../../api/services.js";
 import { fileUrl, formatDate } from "../../utils/format.js";
 import { useAuth } from "../../context/AuthContext.jsx";
+import { useRealtime } from "../../context/RealtimeContext.jsx";
 
 const categories = ["Technical", "Cultural", "Sports", "Workshop", "Seminar", "Hackathon", "Other"];
 
@@ -45,6 +46,7 @@ const emptyForm = {
 
 export default function ManageEvents() {
   const { user } = useAuth();
+  const { addListener } = useRealtime();
   const isAdmin = (user?.role || "").toLowerCase() === "admin";
   const regBasePath = isAdmin ? "/admin/registrations" : "/faculty/registrations";
   const [events, setEvents] = useState([]);
@@ -83,6 +85,21 @@ export default function ManageEvents() {
 
   useEffect(load, [page]);
 
+  useEffect(() => {
+    const remove = addListener((msg) => {
+      if (msg.type === "EVENT_CREATED" || msg.type === "EVENT_UPDATED" || msg.type === "EVENT_DELETED") {
+        eventService
+          .list({ page, page_size: 9, sort_by: "created_at", sort_order: "desc" })
+          .then(({ data }) => {
+            setEvents(data.items);
+            setTotal(data.total);
+          })
+          .catch(() => {});
+      }
+    });
+    return () => remove();
+  }, [addListener, page]);
+
   const openCreate = () => {
     setEditing(null);
     setForm(emptyForm);
@@ -99,7 +116,7 @@ export default function ManageEvents() {
       description: ev.description || "",
       category: ev.category || "Technical",
       venue: ev.venue || "",
-      event_date: ev.event_date || "",
+      event_date: ev.event_date ? String(ev.event_date).slice(0, 10) : "",
       event_time: ev.event_time || "",
       total_seats: ev.total_seats || 50,
       registration_type: ev.registration_type || "both",
@@ -154,20 +171,22 @@ export default function ManageEvents() {
     if (form.registration_type !== "individual") {
       fd.append("max_team_size", form.max_team_size);
     }
-    if (form.rules) fd.append("rules", form.rules);
-    if (form.requirements) fd.append("requirements", form.requirements);
+    fd.append("rules", form.rules ?? "");
+    fd.append("requirements", form.requirements ?? "");
     if (posterFile) fd.append("poster", posterFile);
 
     try {
       if (editing) {
-        await eventService.update(editing.id, fd);
+        const { data: updatedEv } = await eventService.update(editing.id, fd);
+        setEvents((prev) => prev.map((ev) => (ev.id === updatedEv.id ? updatedEv : ev)));
         toast.success("Event updated successfully");
       } else {
-        await eventService.create(fd);
+        const { data: createdEv } = await eventService.create(fd);
+        setEvents((prev) => [createdEv, ...prev].slice(0, 9));
+        setTotal((t) => t + 1);
         toast.success("Event created successfully");
       }
       setModalOpen(false);
-      load();
     } catch (err) {
       console.error("Save event error:", err);
       let msg = "Could not save event";
