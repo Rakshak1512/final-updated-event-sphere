@@ -498,13 +498,49 @@ def test_idor_qr_isolation_and_faculty_event_ownership(client, fake_db):
     assert client.delete(f"/api/registrations/{reg.id}", headers={"Authorization": f"Bearer {stu_2_tok}"}).status_code in (403, 404)
     assert client.get(f"/api/registrations/{reg.id}/qr", headers={"Authorization": f"Bearer {stu_1_tok}"}).status_code == 200
 
-    # Faculty B (different creator & department) cannot edit or delete Faculty A's event
-    assert client.delete(f"/api/events/{ev.id}", headers={"Authorization": f"Bearer {fac_b_tok}"}).status_code == 403
+    # All approved faculty can collaborate: view registration reports, manage registrations, and edit events
+    assert client.get(f"/api/registrations/event/{ev.id}", headers={"Authorization": f"Bearer {fac_b_tok}"}).status_code == 200
+    assert client.get(f"/api/events/{ev.id}/report", headers={"Authorization": f"Bearer {fac_b_tok}"}).status_code == 200
     assert client.put(
         f"/api/events/{ev.id}",
         headers={"Authorization": f"Bearer {fac_b_tok}"},
-        data={"title": "Hijacked Title"},
+        data={"title": "Updated CS Hackathon"},
+    ).status_code == 200
+
+    # Students and Volunteers cannot edit events or view/manage event registrations
+    vol, vol_tok = _seed_user(name="Vol 1", email="vol1@college.edu", role=RoleEnum.volunteer, department="IT")
+    for blocked_tok in (stu_1_tok, vol_tok):
+        assert client.put(
+            f"/api/events/{ev.id}",
+            headers={"Authorization": f"Bearer {blocked_tok}"},
+            data={"title": "Unauthorized Edit"},
+        ).status_code == 403
+        assert client.get(f"/api/registrations/event/{ev.id}", headers={"Authorization": f"Bearer {blocked_tok}"}).status_code == 403
+
+    # Student review privacy: students can submit/view/edit/delete ONLY their own review
+    fb_res = client.post(
+        "/api/feedback",
+        headers={"Authorization": f"Bearer {stu_1_tok}"},
+        json={"event_id": ev.id, "rating": 5, "comment": "Great event!"},
+    )
+    assert fb_res.status_code == 201
+    fb_id = fb_res.json()["id"]
+    assert client.get(f"/api/feedback/event/{ev.id}", headers={"Authorization": f"Bearer {stu_2_tok}"}).status_code == 403
+    assert client.put(
+        f"/api/feedback/{fb_id}",
+        headers={"Authorization": f"Bearer {stu_2_tok}"},
+        json={"rating": 1, "comment": "Tampered"},
     ).status_code == 403
+    assert client.delete(f"/api/feedback/{fb_id}", headers={"Authorization": f"Bearer {stu_2_tok}"}).status_code == 403
+
+    assert client.put(
+        f"/api/feedback/{fb_id}",
+        headers={"Authorization": f"Bearer {stu_1_tok}"},
+        json={"rating": 4, "comment": "Updated my review"},
+    ).status_code == 200
+    my_fbs = client.get("/api/feedback/my", headers={"Authorization": f"Bearer {stu_1_tok}"})
+    assert my_fbs.status_code == 200 and my_fbs.json()[0]["comment"] == "Updated my review"
+    assert client.delete(f"/api/feedback/{fb_id}", headers={"Authorization": f"Bearer {stu_1_tok}"}).status_code == 200
 
     # Faculty B analytics must NOT fall back to Faculty A's events or fake 4.8 ratings
     analytics_b = client.get("/api/analytics/faculty", headers={"Authorization": f"Bearer {fac_b_tok}"})

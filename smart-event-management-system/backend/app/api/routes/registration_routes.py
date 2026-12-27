@@ -320,15 +320,7 @@ def check_event_management_access(event, user: User) -> bool:
     if not event or not user:
         return False
     user_role_val = (user.role.value if hasattr(user.role, "value") else str(user.role)).lower()
-    if user_role_val == "admin":
-        return True
-    if user_role_val == "faculty":
-        if event.created_by == user.id:
-            return True
-        if getattr(event, "organizer_department", None) and getattr(user, "department", None):
-            if event.organizer_department.strip().lower() == user.department.strip().lower():
-                return True
-    return False
+    return user_role_val in ("admin", "faculty")
 
 
 

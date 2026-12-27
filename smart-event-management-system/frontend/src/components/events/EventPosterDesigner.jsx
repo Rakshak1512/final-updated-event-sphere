@@ -135,26 +135,14 @@ export default function EventPosterDesigner({
     []
   );
 
-  // Sync with event form changes
+  // Sync and analyze entered event details whenever form fields update
   useEffect(() => {
-    if (eventForm.title && (!headline || headline === "ANNUAL CAMPUS EVENT")) {
-      setHeadline(eventForm.title);
-    }
-    if (eventForm.description && (!subtitle || subtitle === "Join us for an inspiring campus experience.")) {
-      setSubtitle(eventForm.description.slice(0, 140));
-    }
-    if (eventForm.organizer_name) {
-      setOrganizerText(eventForm.organizer_name);
-    }
-  }, [eventForm.title, eventForm.description, eventForm.organizer_name]);
-
-  // Initial category detection
-  useEffect(() => {
-    selectTemplateForCategory(eventForm.category || "Technical");
+    const combinedText = `${eventForm.category || ""} ${eventForm.title || ""} ${eventForm.description || ""}`;
+    selectTemplateForCategory(combinedText);
     if (eventForm.title) setHeadline(eventForm.title);
     if (eventForm.description) setSubtitle(eventForm.description.slice(0, 140));
     if (eventForm.organizer_name) setOrganizerText(eventForm.organizer_name);
-  }, []);
+  }, [eventForm.title, eventForm.description, eventForm.category, eventForm.organizer_name, selectTemplateForCategory]);
 
   // Handle template selection
   const handleApplyTemplate = (tmpl) => {

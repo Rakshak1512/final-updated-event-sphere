@@ -88,7 +88,6 @@ export default function App() {
             <Route path="dashboard" element={<StudentDashboard />} />
             <Route path="events" element={<EventsBrowse embedded={true} />} />
             <Route path="events/:id" element={<EventDetail embedded={true} />} />
-            <Route path="reviews" element={<FacultyReviews />} />
             <Route path="my-registrations" element={<MyRegistrations />} />
             <Route path="registrations" element={<Navigate to="my-registrations" replace />} />
             <Route path="certificates" element={<StudentCertificates />} />

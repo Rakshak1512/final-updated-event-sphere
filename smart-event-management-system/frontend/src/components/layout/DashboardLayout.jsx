@@ -26,7 +26,6 @@ import Loader from "../ui/Loader.jsx";
 const studentItems = (base) => [
   { to: `${base}/dashboard`, label: "Home", icon: FiHome, end: true },
   { to: `${base}/events`, label: "Events", icon: FiCalendar },
-  { to: `${base}/reviews`, label: "Event Reviews", icon: FiStar },
   { to: `${base}/my-registrations`, label: "My Registrations", icon: FiClipboard },
   { to: `${base}/certificates`, label: "Certificates", icon: FiAward },
   { to: `${base}/notifications`, label: "Notifications", icon: FiBell },

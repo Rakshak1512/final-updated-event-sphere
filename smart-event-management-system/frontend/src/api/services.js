@@ -260,6 +260,8 @@ export const volunteerService = {
 /* ---------------- Event Feedback ---------------- */
 export const feedbackService = {
   submit: (payload) => api.post("/feedback", payload),
+  update: (id, payload) => api.put(`/feedback/${id}`, payload),
+  remove: (id) => api.delete(`/feedback/${id}`),
   getEventFeedback: (eventId) => api.get(`/feedback/event/${eventId}`),
   getFacultyFeedbacks: (params) => api.get("/feedback/faculty", { params }),
   getMyFeedbacks: () => api.get("/feedback/my"),

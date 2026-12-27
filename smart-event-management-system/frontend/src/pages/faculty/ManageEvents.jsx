@@ -407,82 +407,6 @@ export default function ManageEvents() {
         <form onSubmit={handleSubmit}>
           {/* TAB 1: EVENT DETAILS */}
           <div style={{ display: modalTab === "info" ? "block" : "none" }}>
-            {/* Poster Header with Quick Launcher */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 16,
-                padding: "14px 18px",
-                background: "var(--bg-base)",
-                borderRadius: 14,
-                border: "1px dashed var(--border-color)",
-                marginBottom: 20,
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                <div
-                  style={{
-                    width: 90,
-                    height: 60,
-                    borderRadius: 10,
-                    overflow: "hidden",
-                    border: "1px solid var(--border-color)",
-                    background: "var(--gradient-soft)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
-                >
-                  {posterPreview ? (
-                    <img
-                      src={posterPreview}
-                      alt="Cover preview"
-                      style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                    />
-                  ) : (
-                    <span style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 4 }}>
-                      <FiImage size={14} /> No Cover
-                    </span>
-                  )}
-                </div>
-                <div>
-                  <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}>
-                    {posterPreview ? "Event Cover Image Selected" : "Event Cover & Poster"}
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
-                    Upload your own image or design an AI-style flyer poster
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <label className="btn btn-secondary btn-sm" style={{ cursor: "pointer", margin: 0, display: "flex", alignItems: "center", gap: 6 }}>
-                  <FiUpload size={13} /> Upload File
-                  <input type="file" accept="image/*" style={{ display: "none" }} onChange={handlePoster} />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setModalTab("designer")}
-                  className="btn btn-sm"
-                  style={{
-                    background: "linear-gradient(135deg, rgba(139,92,246,0.25), rgba(236,72,153,0.25))",
-                    borderColor: "rgba(139,92,246,0.5)",
-                    color: "#c084fc",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    fontWeight: 600,
-                  }}
-                >
-                  <HiSparkles size={13} /> {posterPreview ? "Edit in Studio" : "Open Poster Designer"}
-                </button>
-              </div>
-            </div>
-
             <div className="form-group">
               <label className="form-label">Event Title</label>
               <input className="form-input" value={form.title} onChange={update("title")} required placeholder="e.g. Annual Hackathon 2026" />
@@ -567,6 +491,82 @@ export default function ManageEvents() {
                 onChange={update("requirements")}
                 placeholder="e.g. Open to all 2nd and 3rd year engineering students."
               />
+            </div>
+
+            {/* POSTER GENERATOR / UPLOAD SECTION AT BOTTOM AFTER ENTERING DETAILS */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 16,
+                padding: "16px 18px",
+                background: "var(--bg-base)",
+                borderRadius: 14,
+                border: "1px dashed rgba(139, 92, 246, 0.4)",
+                marginTop: 18,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <div
+                  style={{
+                    width: 92,
+                    height: 62,
+                    borderRadius: 10,
+                    overflow: "hidden",
+                    border: "1px solid var(--border-color)",
+                    background: "var(--gradient-soft)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  {posterPreview ? (
+                    <img
+                      src={posterPreview}
+                      alt="Cover preview"
+                      style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                    />
+                  ) : (
+                    <span style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 4 }}>
+                      <FiImage size={14} /> No Cover
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
+                    {posterPreview ? "Event Poster Ready" : "Event Poster (Generate or Upload)"}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
+                    Analyzes your entered title, category, venue, date & description to generate a matching poster, or upload your own.
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <label className="btn btn-secondary btn-sm" style={{ cursor: "pointer", margin: 0, display: "flex", alignItems: "center", gap: 6 }}>
+                  <FiUpload size={13} /> Upload Poster
+                  <input type="file" accept="image/*" style={{ display: "none" }} onChange={handlePoster} />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setModalTab("designer")}
+                  className="btn btn-sm"
+                  style={{
+                    background: "linear-gradient(135deg, rgba(139,92,246,0.28), rgba(236,72,153,0.28))",
+                    borderColor: "rgba(139,92,246,0.55)",
+                    color: "#e9d5ff",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontWeight: 700,
+                  }}
+                >
+                  <HiSparkles size={13} /> {posterPreview ? "Edit Poster Studio" : "Analyze & Generate Poster"}
+                </button>
+              </div>
             </div>
           </div>
 

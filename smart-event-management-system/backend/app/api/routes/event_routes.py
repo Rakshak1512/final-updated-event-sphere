@@ -281,24 +281,14 @@ def delete_event(
 
 def _check_event_report_access(event, current_user: User):
     """
-    Ensures Admin can access all event reports, while Faculty can only access
-    reports for events created by them, organized by them, or within their department.
+    Allows both Admin and all approved Faculty coordinators to edit event details,
+    view registration/review reports, and manage campus events collaboratively.
     """
-    if current_user.role == RoleEnum.admin:
+    if current_user.role in (RoleEnum.admin, RoleEnum.faculty):
         return True
-    if current_user.role == RoleEnum.faculty:
-        if event.created_by == current_user.id:
-            return True
-        if getattr(event, "organizer_name", None) and (current_user.name and current_user.name.strip().lower() in event.organizer_name.strip().lower()):
-            return True
-        if getattr(event, "organizer_department", None) and getattr(current_user, "department", None):
-            if event.organizer_department.strip().lower() == current_user.department.strip().lower():
-                return True
-        if not event.created_by:
-            return True
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="You do not have authorization to view this event's report.",
+        detail="You do not have authorization to manage or view this event's report.",
     )
 
 

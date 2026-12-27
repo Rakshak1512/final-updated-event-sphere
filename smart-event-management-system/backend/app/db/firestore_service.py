@@ -3144,6 +3144,49 @@ def create_feedback(
     return True, "Feedback submitted successfully", fb
 
 
+def update_feedback(
+    feedback_id: int,
+    student_id: int,
+    rating: int,
+    comment: str,
+) -> Tuple[bool, str, Optional[Feedback]]:
+    db = get_firestore_db()
+    doc_ref = db.collection("feedbacks").document(str(feedback_id))
+    snap = doc_ref.get()
+    if not snap.exists:
+        return False, "Review not found.", None
+    data = snap.to_dict() or {}
+    if int(data.get("student_id") or 0) != int(student_id):
+        return False, "FORBIDDEN", None
+
+    clean_rating = max(1, min(5, int(rating)))
+    clean_comment = (comment or "").strip()
+    doc_ref.update({"rating": clean_rating, "comment": clean_comment})
+    data["rating"] = clean_rating
+    data["comment"] = clean_comment
+    ev_id = data.get("event_id")
+    if ev_id is not None:
+        invalidate_event_caches(int(ev_id))
+    return True, "Review updated successfully", Feedback.from_dict(data)
+
+
+def delete_feedback(feedback_id: int, student_id: int) -> Tuple[bool, str, Optional[int]]:
+    db = get_firestore_db()
+    doc_ref = db.collection("feedbacks").document(str(feedback_id))
+    snap = doc_ref.get()
+    if not snap.exists:
+        return False, "Review not found.", None
+    data = snap.to_dict() or {}
+    if int(data.get("student_id") or 0) != int(student_id):
+        return False, "FORBIDDEN", None
+
+    ev_id = data.get("event_id")
+    doc_ref.delete()
+    if ev_id is not None:
+        invalidate_event_caches(int(ev_id))
+    return True, "Review deleted successfully", int(ev_id) if ev_id is not None else None
+
+
 def get_event_feedbacks(event_id: int) -> List[Feedback]:
     db = get_firestore_db()
     docs = db.collection("feedbacks").where("event_id", "==", int(event_id)).stream()

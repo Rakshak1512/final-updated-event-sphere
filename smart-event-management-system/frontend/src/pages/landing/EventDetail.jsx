@@ -44,7 +44,8 @@ export default function EventDetail({ embedded = false }) {
   const [qrModal, setQrModal] = useState(null);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [eventFeedback, setEventFeedback] = useState(null);
-  const [hasReviewed, setHasReviewed] = useState(false);
+  const [myReview, setMyReview] = useState(null);
+  const [editingMyReview, setEditingMyReview] = useState(false);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
@@ -75,7 +76,7 @@ export default function EventDetail({ embedded = false }) {
           .get(id)
           .then(({ data }) => setEvent(data))
           .catch(() => {});
-        if (user) {
+        if (user && (user.role === "faculty" || user.role === "admin")) {
           feedbackService
             .getEventFeedback(id)
             .then(({ data: fbData }) => setEventFeedback(fbData))
@@ -101,7 +102,7 @@ export default function EventDetail({ embedded = false }) {
       .get(id)
       .then(({ data }) => {
         setEvent(data);
-        if (user) {
+        if (user && (user.role === "faculty" || user.role === "admin")) {
           feedbackService
             .getEventFeedback(id)
             .then(({ data: fbData }) => setEventFeedback(fbData))
@@ -112,7 +113,8 @@ export default function EventDetail({ embedded = false }) {
             .getMyFeedbacks()
             .then(({ data: myFbs }) => {
               const list = Array.isArray(myFbs) ? myFbs : [];
-              setHasReviewed(list.some((item) => Number(item.event_id) === Number(id)));
+              const mine = list.find((item) => Number(item.event_id) === Number(id)) || null;
+              setMyReview(mine);
             })
             .catch(() => {});
           registrationService
@@ -258,19 +260,44 @@ export default function EventDetail({ embedded = false }) {
     if (!event?.id) return;
     setReviewSubmitting(true);
     try {
-      await feedbackService.submit({
-        event_id: Number(event.id),
-        rating: reviewRating,
-        comment: reviewComment.trim(),
-      });
-      setHasReviewed(true);
-      setReviewComment("");
-      setReviewRating(5);
-      toast.success("Thanks! Your review has been submitted.");
-      const { data: fbData } = await feedbackService.getEventFeedback(event.id);
-      setEventFeedback(fbData);
+      if (myReview && editingMyReview) {
+        const { data } = await feedbackService.update(myReview.id, {
+          rating: reviewRating,
+          comment: reviewComment.trim(),
+        });
+        setMyReview(data);
+        setEditingMyReview(false);
+        toast.success("Your review has been updated.");
+      } else {
+        const { data } = await feedbackService.submit({
+          event_id: Number(event.id),
+          rating: reviewRating,
+          comment: reviewComment.trim(),
+        });
+        setMyReview(data);
+        setReviewComment("");
+        setReviewRating(5);
+        toast.success("Thanks! Your review has been submitted.");
+      }
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not submit your review.");
+      toast.error(err?.response?.data?.detail || "Could not save your review.");
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
+  const handleDeleteDetailReview = async () => {
+    if (!myReview?.id) return;
+    setReviewSubmitting(true);
+    try {
+      await feedbackService.remove(myReview.id);
+      setMyReview(null);
+      setEditingMyReview(false);
+      setReviewRating(5);
+      setReviewComment("");
+      toast.success("Your review has been deleted.");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not delete your review.");
     } finally {
       setReviewSubmitting(false);
     }
@@ -494,8 +521,8 @@ export default function EventDetail({ embedded = false }) {
               </div>
             )}
 
-            {/* PARTICIPANT REVIEWS & RATINGS SECTION */}
-            {user && (
+            {/* PARTICIPANT REVIEWS (Faculty/Admin see all; Students see & manage ONLY their own review) */}
+            {user && (user.role === "faculty" || user.role === "admin" || (user.role === "student" && registration)) && (
               <div
                 style={{
                   marginTop: 28,
@@ -507,9 +534,9 @@ export default function EventDetail({ embedded = false }) {
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
                   <h4 style={{ fontSize: 15, fontWeight: 700, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
-                    <FiStar color="#facc15" /> Participant Reviews & Ratings
+                    <FiStar color="#facc15" /> {user.role === "student" ? "Your Event Review" : "Participant Reviews & Ratings"}
                   </h4>
-                  {eventFeedback && eventFeedback.total_responses > 0 && (
+                  {(user.role === "faculty" || user.role === "admin") && eventFeedback && eventFeedback.total_responses > 0 && (
                     <span style={{ fontSize: 13, fontWeight: 700, color: "#facc15" }}>
                       ★ {Number(eventFeedback.average_rating || 0).toFixed(1)} / 5.0 ({eventFeedback.total_responses}{" "}
                       review{eventFeedback.total_responses === 1 ? "" : "s"})
@@ -517,54 +544,105 @@ export default function EventDetail({ embedded = false }) {
                   )}
                 </div>
 
-                {user.role === "student" && registration && !hasReviewed && (
-                  <form
-                    onSubmit={handleSubmitDetailReview}
-                    style={{
-                      marginBottom: 16,
-                      padding: 14,
-                      borderRadius: 12,
-                      background: "var(--bg-glass)",
-                      border: "1px solid rgba(139, 92, 246, 0.25)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 10,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                      <span style={{ fontSize: 13, fontWeight: 600 }}>Rate this event:</span>
-                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        {[1, 2, 3, 4, 5].map((star) => (
+                {user.role === "student" ? (
+                  myReview && !editingMyReview ? (
+                    <div
+                      style={{
+                        padding: "14px 16px",
+                        borderRadius: 12,
+                        background: "var(--bg-glass)",
+                        border: "1px solid rgba(139, 92, 246, 0.25)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 6 }}>
+                        <span style={{ color: "#facc15", fontWeight: 700, fontSize: 14 }}>
+                          {"★".repeat(Number(myReview.rating) || 0)}{"☆".repeat(Math.max(0, 5 - (Number(myReview.rating) || 0)))} ({myReview.rating}/5)
+                        </span>
+                        <div style={{ display: "flex", gap: 8 }}>
                           <button
-                            key={star}
                             type="button"
-                            onClick={() => setReviewRating(star)}
-                            disabled={reviewSubmitting}
-                            style={{ border: "none", background: "transparent", cursor: "pointer", padding: 3, color: star <= reviewRating ? "#f59e0b" : "var(--text-muted)" }}
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              setReviewRating(Number(myReview.rating) || 5);
+                              setReviewComment(myReview.comment || "");
+                              setEditingMyReview(true);
+                            }}
                           >
-                            <FiStar size={20} fill={star <= reviewRating ? "currentColor" : "none"} />
+                            Edit
                           </button>
-                        ))}
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ color: "var(--danger)", borderColor: "rgba(239,68,68,0.4)" }}
+                            disabled={reviewSubmitting}
+                            onClick={handleDeleteDetailReview}
+                          >
+                            <FiTrash2 size={13} /> Delete
+                          </button>
+                        </div>
                       </div>
+                      <p style={{ margin: 0, fontSize: 13.5, color: "var(--text-secondary)", fontStyle: myReview.comment ? "normal" : "italic" }}>
+                        {myReview.comment || "No written comment provided."}
+                      </p>
                     </div>
-                    <textarea
-                      className="form-input"
-                      rows={2}
-                      maxLength={1000}
-                      value={reviewComment}
-                      onChange={(e) => setReviewComment(e.target.value)}
-                      placeholder="Share your review (optional)..."
-                      disabled={reviewSubmitting}
-                    />
-                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                      <button type="submit" className="btn btn-primary btn-sm" disabled={reviewSubmitting}>
-                        {reviewSubmitting ? "Submitting..." : "Submit Review"}
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {eventFeedback && (eventFeedback.recent_feedback || []).length > 0 ? (
+                  ) : (
+                    <form
+                      onSubmit={handleSubmitDetailReview}
+                      style={{
+                        padding: 14,
+                        borderRadius: 12,
+                        background: "var(--bg-glass)",
+                        border: "1px solid rgba(139, 92, 246, 0.25)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                        <span style={{ fontSize: 13, fontWeight: 600 }}>
+                          {editingMyReview ? "Edit your review:" : "Rate this event:"}
+                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <button
+                              key={star}
+                              type="button"
+                              onClick={() => setReviewRating(star)}
+                              disabled={reviewSubmitting}
+                              style={{ border: "none", background: "transparent", cursor: "pointer", padding: 3, color: star <= reviewRating ? "#f59e0b" : "var(--text-muted)" }}
+                            >
+                              <FiStar size={20} fill={star <= reviewRating ? "currentColor" : "none"} />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <textarea
+                        className="form-input"
+                        rows={2}
+                        maxLength={1000}
+                        value={reviewComment}
+                        onChange={(e) => setReviewComment(e.target.value)}
+                        placeholder="Share your review (optional)..."
+                        disabled={reviewSubmitting}
+                      />
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                        {editingMyReview && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setEditingMyReview(false)}
+                            disabled={reviewSubmitting}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button type="submit" className="btn btn-primary btn-sm" disabled={reviewSubmitting}>
+                          {reviewSubmitting ? "Saving..." : editingMyReview ? "Update Review" : "Submit Review"}
+                        </button>
+                      </div>
+                    </form>
+                  )
+                ) : eventFeedback && (eventFeedback.recent_feedback || []).length > 0 ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                     {eventFeedback.recent_feedback.map((rev, idx) => (
                       <div

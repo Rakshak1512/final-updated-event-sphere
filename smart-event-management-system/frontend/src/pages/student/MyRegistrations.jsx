@@ -120,20 +120,49 @@ export default function MyRegistrations() {
       toast.error("This registration is missing its event ID.");
       return;
     }
+    const existing = myFeedbacks.find((item) => Number(item.event_id) === eventId);
     setReviewSubmitting(true);
     try {
-      const { data } = await feedbackService.submit({
-        event_id: eventId,
-        rating: reviewRating,
-        comment: reviewComment.trim(),
-      });
-      setMyFeedbacks((previous) => [data, ...previous.filter((item) => Number(item.event_id) !== eventId)]);
+      if (existing?.id) {
+        const { data } = await feedbackService.update(existing.id, {
+          rating: reviewRating,
+          comment: reviewComment.trim(),
+        });
+        setMyFeedbacks((previous) => [data, ...previous.filter((item) => Number(item.event_id) !== eventId)]);
+        toast.success("Your review has been updated.");
+      } else {
+        const { data } = await feedbackService.submit({
+          event_id: eventId,
+          rating: reviewRating,
+          comment: reviewComment.trim(),
+        });
+        setMyFeedbacks((previous) => [data, ...previous.filter((item) => Number(item.event_id) !== eventId)]);
+        toast.success("Thanks! Your event review has been submitted.");
+      }
       setReviewTarget(null);
       setReviewComment("");
       setReviewRating(5);
-      toast.success("Thanks! Your event review has been submitted.");
     } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.message || "Could not submit your review.");
+      toast.error(err?.response?.data?.detail || err?.message || "Could not save your review.");
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
+  const deleteEventReview = async () => {
+    const eventId = Number(reviewTarget?.event_id || reviewTarget?.event?.id);
+    const existing = myFeedbacks.find((item) => Number(item.event_id) === eventId);
+    if (!existing?.id) return;
+    setReviewSubmitting(true);
+    try {
+      await feedbackService.remove(existing.id);
+      setMyFeedbacks((previous) => previous.filter((item) => Number(item.event_id) !== eventId));
+      setReviewTarget(null);
+      setReviewComment("");
+      setReviewRating(5);
+      toast.success("Your review has been deleted.");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not delete your review.");
     } finally {
       setReviewSubmitting(false);
     }
@@ -736,11 +765,23 @@ export default function MyRegistrations() {
                       <FiDownload size={13} /> Slip
                     </button>
 
-                    {!isCancelled && (
-                      reviewedEventIds.has(Number(r.event_id || ev.id)) ? (
-                        <span className="btn btn-outline btn-sm" style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#10b981", cursor: "default" }} title="Review already submitted">
-                          <FiStar size={13} /> Reviewed
-                        </span>
+                    {!isCancelled && (() => {
+                      const evIdNum = Number(r.event_id || ev.id);
+                      const existingRev = myFeedbacks.find((item) => Number(item.event_id) === evIdNum);
+                      return existingRev ? (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => {
+                            setReviewTarget(r);
+                            setReviewRating(Number(existingRev.rating) || 5);
+                            setReviewComment(existingRev.comment || "");
+                          }}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#10b981", borderColor: "rgba(16,185,129,0.4)" }}
+                          title="Edit or delete your submitted review"
+                        >
+                          <FiStar size={13} /> Edit Review
+                        </button>
                       ) : (
                         <button
                           type="button"
@@ -755,8 +796,8 @@ export default function MyRegistrations() {
                         >
                           <FiStar size={13} /> Review
                         </button>
-                      )
-                    )}
+                      );
+                    })()}
 
                     {!isCancelled && !isAttended && isUpcoming(ev, rawStatus) && (
                       <button
@@ -1041,11 +1082,30 @@ export default function MyRegistrations() {
             />
             <small style={{ color: "var(--text-muted)" }}>{reviewComment.length}/1000 characters</small>
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-            <button type="button" className="btn btn-outline" onClick={() => setReviewTarget(null)} disabled={reviewSubmitting}>Cancel</button>
-            <button type="button" className="btn btn-primary" onClick={submitEventReview} disabled={reviewSubmitting}>
-              {reviewSubmitting ? "Submitting..." : "Submit Review"}
-            </button>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <div>
+              {reviewedEventIds.has(Number(reviewTarget?.event_id || reviewTarget?.event?.id)) && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ color: "var(--danger)", borderColor: "rgba(239,68,68,0.4)" }}
+                  onClick={deleteEventReview}
+                  disabled={reviewSubmitting}
+                >
+                  Delete Review
+                </button>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button type="button" className="btn btn-outline" onClick={() => setReviewTarget(null)} disabled={reviewSubmitting}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={submitEventReview} disabled={reviewSubmitting}>
+                {reviewSubmitting
+                  ? "Saving..."
+                  : reviewedEventIds.has(Number(reviewTarget?.event_id || reviewTarget?.event?.id))
+                  ? "Update Review"
+                  : "Submit Review"}
+              </button>
+            </div>
           </div>
         </div>
       </Modal>
